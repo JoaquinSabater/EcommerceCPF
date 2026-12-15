@@ -15,6 +15,7 @@ const fixture=require('./precios.cjs');
 let data = [], poolImports = 0;
 const db = {
   async execute(sql, args) {
+    if(sql.includes('@@global.skip_networking')) return [[{base:'cpf_carrito_ensayo',sin_red:1}]];
     if(sql.includes('carrito_invitado_lista_arm')){
       return [ref || [fixture(data instanceof Error||!data.length?[product(1)]:Array.from(new Map(data.map(p=>[p.sku,{...p,unit_cents:75,step:p.step===10?10:1}])).values()))]];
     }
@@ -81,7 +82,7 @@ function product(i) {
   assert.equal(first.next, 'TEST0100');
   assert.deepEqual(first.products[0], {
     sku: 'TEST0001', title: 'Funda de prueba', brand: 'Marca', model: 'Prueba',
-    category: 'Fundas', step: 1,
+    category: 'Fundas', description: 'Funda de prueba Marca Prueba', step: 1,
     image: 'https://res.cloudinary.com/dpltz52z9/image/upload/f_jpg,q_auto,c_limit,w_480/productos/41/portada/test_a.jpg',
   });
   assert.equal(first.products[1].step, 10);
@@ -89,7 +90,8 @@ function product(i) {
   const sql = calls[0].sql;
   assert.match(sql, /AS unit_cents/);
   assert.doesNotMatch(sql, /clientes|promociones|a\.stock_actual|SELECT\s+\*/i);
-  for (const test of [/i\.disponible = 1/, /contenido_especial/, /a\.es_pesificado = 0/,
+  for (const test of [/JOIN categorias_principales cp ON cp\.id = s\.categoria_principal_id AND cp\.id = 1/,
+    /JOIN marcas m ON m\.id = a\.marca_id/, /i\.id > 0 AND m\.id > 0 AND s\.id > 0/, /i\.disponible = 1/, /contenido_especial/, /a\.es_pesificado = 0/,
     /a\.ubicacion <> 'SIN STOCK'/, /a\.precio_venta > 0/, /ROUND\(a\.precio_venta, 2\)/,
     /calcular_stock_fisico/, /calcular_stock_comprometido/, />= CASE WHEN i\.de_a_10 = 1 THEN 10 ELSE 1 END/,
     /a\.codigo_interno > \?/, /ORDER BY a\.codigo_interno ASC LIMIT 101/]) assert.match(sql, test);
@@ -117,7 +119,7 @@ function product(i) {
   assert.ok(priced.products.slice(0, 6).every(p => p.image === null));
   assert.match(priced.products[6].image, /productos\/41\/galeria\/imagen\.jpg$/);
 
-  data = [{ unit_cents: 0 }, { unit_cents: '1.2' }, { model: '' }, { title: '<script>' }, { step: 2 }]
+  data = [{ unit_cents: 0 }, { unit_cents: '1.2' }, { model: '' }, { brand: null }, { brand: '   ' }, { brand:'<b>' }, { title: '<script>' }, { step: 2 }]
     .map((overrides, i) => ({ ...product(i), ...overrides }));
   assert.deepEqual(await check('', 200), { products: [], next: null });
   data = [product(1), product(1)];

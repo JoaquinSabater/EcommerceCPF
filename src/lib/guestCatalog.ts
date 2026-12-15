@@ -6,6 +6,8 @@ export type GuestProduct = {
   title: string;
   brand: string;
   model: string;
+  description: string;
+  /** Solo nombre de subcategoría. Las secciones de portada no definen el rubro. */
   category: string;
   step: 1 | 10;
   image: string | null;
@@ -38,15 +40,21 @@ function label(value: unknown): string | null {
   return value.replace(/\s+/g, ' ').trim();
 }
 
+// Misma identidad comercial en la búsqueda, el carrito y la conformidad firmada.
+// La marca Genérico debe venir del ERP. Nunca deducirla por el modelo.
+export function guestIdentity(item: unknown, marca: unknown, modelo: unknown, subcategoria: unknown) {
+  const title = label(item), brand = label(marca), model = label(modelo);
+  if (!title || !brand || !model || !label(subcategoria)) return null;
+  return {title, brand, model, description: [title, brand, model].join(' ')};
+}
+
 function project(row: RowDataPacket, showPrices: boolean): GuestProduct | null {
-  const title = label(row.title);
-  const brand = label(row.brand);
-  const model = label(row.model);
+  const identity = guestIdentity(row.title, row.brand, row.model, row.category);
   const category = label(row.category);
   const step = Number(row.step);
-  if (!title || brand === null || !model || !category || (step !== 1 && step !== 10)) return null;
+  if (!identity || !category || (step !== 1 && step !== 10)) return null;
   const product: GuestProduct = {
-    sku: row.sku, title, brand, model, category, step, image: productImage(row),
+    sku: row.sku, ...identity, category, step, image: productImage(row),
   };
   if (showPrices === true) {
     const cents = Number(row.unit_cents);
@@ -64,16 +72,18 @@ export async function getGuestCatalog(
   if (after !== undefined && !isGuestSku(after)) throw new TypeError('Cursor inválido');
   const list=await activeList(db);
   const [rows] = await db.execute<RowDataPacket[]>(
-    `SELECT a.codigo_interno AS sku, i.nombre AS title, COALESCE(m.nombre, '') AS brand,
+    `SELECT a.codigo_interno AS sku, i.nombre AS title, m.nombre AS brand,
             a.modelo AS model, s.nombre AS category, CASE WHEN i.de_a_10 = 1 THEN 10 ELSE 1 END AS step,
             i.id AS item_id, pic.foto_portada AS cover, pic.foto1_url AS photo,
             ROUND(a.precio_venta * 100) AS unit_cents
        FROM articulos a
        JOIN items i ON i.id = a.item_id
        JOIN subcategorias s ON s.id = i.subcategoria_id
-       LEFT JOIN marcas m ON m.id = a.marca_id
+       JOIN categorias_principales cp ON cp.id = s.categoria_principal_id AND cp.id = 1
+       JOIN marcas m ON m.id = a.marca_id
        LEFT JOIN item_detalle pic ON pic.item_id = i.id
       WHERE a.codigo_interno > ?
+        AND i.id > 0 AND m.id > 0 AND s.id > 0
         AND REGEXP_LIKE(a.codigo_interno, '^[A-Z0-9]{7,30}$', 'c')
         AND i.disponible = 1 AND a.ubicacion <> 'SIN STOCK'
         AND a.es_pesificado = 0 AND a.precio_venta > 0
@@ -105,9 +115,19 @@ export async function getGuestCatalog(
 
 // Lectura de la publicación que ya cotejó el ARM. El adaptador de destino
 // debe exponer una única fila de la sincronización, sin datos de clientes.
-export async function activeList(db:Pick<Pool,'execute'>) {
+export async function requireGuestLab(db:Pick<Pool,'execute'>) {
+  const [rows]=await db.execute<RowDataPacket[]>('SELECT DATABASE() AS base, @@global.skip_networking AS sin_red');
+  const server=rows[0];
+  if (rows.length!==1 || Number(server.sin_red)!==1 ||
+      !/^(cpf_carrito_ensayo|(?:prueba|tienda)_[a-f0-9]{16})$/.test(server.base)) {
+    throw Error('El carrito de ensayo requiere una base aislada');
+  }
+}
+
+export async function activeList(db:Pick<Pool,'execute'>, lock=false) {
+  await requireGuestLab(db);
   const [rows]=await db.execute<RowDataPacket[]>(
-    'SELECT archivo, estado, version, comprobada, cantidad, shaFilas, filasJson FROM carrito_invitado_lista_arm LIMIT 2');
+    'SELECT archivo, estado, version, comprobada, cantidad, shaFilas, filasJson, vence, venceEn FROM carrito_invitado_lista_arm LIMIT 2'+(lock?' FOR SHARE':''));
   const row=rows[0],now=Date.now();
   const validAt=Number(row?.comprobada);
   const approvedFile = process.env.GUEST_LIST_FILE_ID;
@@ -124,5 +144,12 @@ export async function activeList(db:Pick<Pool,'execute'>) {
        !Number.isSafeInteger(item.centavos)||item.centavos<1||item.centavos>2147483647) throw Error('Lista inconsistente');
     prices.set(item.sku,{cents:item.centavos,step:item.minimo});
   }
-  return {prices,tag:row.version+'-'+row.shaFilas,until:validAt+7200000};
+  let until=validAt+7200000;
+  for (const raw of [row.vence,row.venceEn]) {
+    if (raw===null) continue;
+    const cutoff=Number(raw);
+    if (!Number.isSafeInteger(cutoff) || cutoff<=now) throw Error('Lista vencida');
+    until=Math.min(until,cutoff);
+  }
+  return {prices,tag:row.archivo+'-'+row.version+'-'+row.shaFilas,until};
 }

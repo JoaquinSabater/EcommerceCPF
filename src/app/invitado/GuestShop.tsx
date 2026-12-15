@@ -6,7 +6,7 @@ import styles from './guest.module.css';
 
 type Line={sku:string;cantidad:number};
 type Cart={cartId:string;items:Line[];until:number};
-type Review={lines:(Line & {title:string;model:string;cents:number;subtotal:number})[];
+type Review={lines:(Line & Pick<GuestProduct,'title'|'brand'|'model'|'description'> & {cents:number;subtotal:number})[];
   totalCents:number;minimumCents:number;expires:number;proof:string;canConfirm:boolean};
 const money=(cents:number)=>'USD '+(cents/100).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2});
 const fold=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
@@ -29,7 +29,7 @@ function readCart(key:string):Cart|null{
 }
 function Photo({product:p}:{product?:GuestProduct}){
   const [failed,fail]=useState(false);
-  return p?.image&&!failed?<img loading="lazy" alt={p.title+' '+p.model} src={p.image} onError={()=>fail(true)}/>:
+  return p?.image&&!failed?<img loading="lazy" alt={p.description} src={p.image} onError={()=>fail(true)}/>:
     <span className="noPhoto"><Package size={26}/>Sin foto</span>;
 }
 function Quantity({qty,step,label,set}:{qty:number;step:number;label:string;set:(n:number)=>void}){
@@ -52,7 +52,7 @@ const errors:Record<string,string>={
   ACCOUNT:'Para confirmar necesitás una cuenta habilitada. Podés pedir el alta por WhatsApp. Tu selección sigue guardada.',
   MINIMUM:'Revisá el mínimo de compra antes de confirmar.',
   CHECK:'Hay artículos o condiciones de tu cuenta que requieren verificación. Conservamos tu selección.',
-  CHANGED:'Cambió el precio, la disponibilidad o la cuenta. Revisá la selección y volvé a calcular el pedido.',
+  CHANGED:'Cambió el precio, el artículo, la disponibilidad o la cuenta. Revisá la selección y volvé a calcular el pedido.',
   EXPIRED:'La revisión venció. Volvé a revisar el carrito para actualizar los precios.',
   USED:'Este carrito ya se procesó. Consultá tus pedidos antes de armar otro.',
   INVALID:'Revisá los artículos y las cantidades. No pudimos validar el carrito.',
@@ -66,7 +66,7 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
   const [recheck,setRecheck]=useState(false);
   const [,version]=useState(0);
   const [filter,search]=useState('');
-  const [category,choose]=useState('');
+  const [subcategory,choose]=useState('');
   const [page,limit]=useState(24);
   const [cart,store]=useState<Cart|null>(null);
   const [drawer,open]=useState(false);
@@ -120,11 +120,16 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
     return ()=>ctrl.abort();
   },[demo,retry]);
   const byCode=useMemo(()=>new Map(catalog.map(p=>[p.sku,p])),[catalog]);
+  // category es la subcategoría del ERP. Las secciones de inicio son independientes.
   const groups=useMemo(()=>[...new Set(catalog.map(p=>p.category))],[catalog]);
   const filtered=useMemo(()=>{
     const tokens=fold(filter.trim()).split(/\s+/);
-    return catalog.filter(p=>(!category||p.category===category)&&tokens.every(t=>fold([p.title,p.brand,p.model,p.sku,p.category].join(' ')).includes(t)));
-  },[catalog,category,filter]);
+    return catalog.filter(p=>{
+      if(subcategory && p.category!==subcategory) return false;
+      const text=fold([p.description,p.sku,p.category].join(' '));
+      return tokens.every(t=>text.includes(t));
+    });
+  },[catalog,subcategory,filter]);
   const lines=cart?.items??[];
   const units=lines.reduce((sum,line)=>sum+line.cantidad,0);
   const missing=lines.some(l=>!byCode.has(l.sku));
@@ -165,7 +170,7 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
         if(!logged&&!simLogin){login(true);return}
         if(confirm){done(1);preview(null);save(fresh());return}
         preview({lines:lines.map(l=>{
-          const p=byCode.get(l.sku)!;return {...l,title:p.title,model:p.model,cents:p.cents!,subtotal:l.cantidad*p.cents!};
+          const p=byCode.get(l.sku)!;return {...l,title:p.title,brand:p.brand,model:p.model,description:p.description,cents:p.cents!,subtotal:l.cantidad*p.cents!};
         }),totalCents:amount,minimumCents:0,expires:Date.now()+900000,proof:'',canConfirm:true});
         return;
       }
@@ -205,7 +210,9 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
       } else{
         if(recheck){setRecheck(false);sessionStorage.removeItem(key+'.pending')}
         preview(data);
-        if(priced && data.lines.some((l:Review['lines'][number])=>l.cents!==byCode.get(l.sku)?.cents))
+        if(data.lines.some((l:Review['lines'][number])=>byCode.has(l.sku)&&l.description!==byCode.get(l.sku)?.description))
+          say('Se actualizó la descripción de un artículo. Verificá el modelo y el precio antes de confirmar.');
+        else if(priced && data.lines.some((l:Review['lines'][number])=>l.cents!==byCode.get(l.sku)?.cents))
           say('Se actualizaron los precios. Verificá el nuevo detalle antes de confirmar.');
       }
     } catch {
@@ -225,7 +232,7 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
     return ()=>window.removeEventListener('keydown',onKey);
   },[drawer]);
   function stepper(p:GuestProduct,qty:number){
-    return <Quantity step={p.step} qty={qty} label={p.title+' '+p.model} set={n=>change(p.sku,n)}/>;
+    return <Quantity step={p.step} qty={qty} label={p.description+' · '+p.sku} set={n=>change(p.sku,n)}/>;
   }
   useEffect(()=>{
     if(!cart?.items.length || recheck || uncertain || busy) return;
@@ -255,7 +262,7 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
         <p>Primera compra desde USD 200 en mercadería. Solo necesitás una cuenta habilitada para confirmar.</p>
         <label className="search"><Search size={21}/><input type="search" placeholder="Buscar por producto, marca, modelo o código" aria-label="Buscar artículos"
           value={filter} onChange={e=>{search(e.target.value);limit(24)}}/></label>
-        <div className="filters">{['',...groups].map(g=><button key={g} aria-pressed={category===g} onClick={()=>{choose(g);limit(24)}}>{g||'Todos'}</button>)}</div>
+        <div className="filters" role="group" aria-label="Filtrar por subcategoría">{['',...groups].map(g=><button key={g} aria-pressed={subcategory===g} onClick={()=>{choose(g);limit(24)}}>{g||'Todos'}</button>)}</div>
         <div className="found">{filtered.length} {filtered.length===1?'producto':'productos'}{load==='loading'?' · Cargando…':''}</div>
         {load==='failed'&&<p role="alert">No pudimos completar el catálogo. <button className="link" onClick={()=>reload(n=>n+1)}>Reintentar</button></p>}
         {load==='loaded'&&!filtered.length&&<p>No encontramos artículos. <button className="link" onClick={()=>{choose('');search('')}}>Ver todos</button></p>}
@@ -264,7 +271,7 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
           return <article key={p.sku} className={n?'selected':''}>
             <div className="photo"><Photo product={p}/>{n&&<span><Check size={15}/> {n}</span>}</div>
             <div className="data">
-              <small>{p.brand} {p.model}</small><h3>{p.title}</h3>
+              <h3>{p.description}</h3>
               <div className="sku">{p.sku} · {p.step===10?'De a 10':'Por unidad'}</div>
               {p.cents!==undefined&&<div className="price">{money(p.cents)} <small>c/u</small></div>}
               <fieldset disabled={frozen||!cart}>{n?stepper(p,n):<button className="add" onClick={()=>change(p.sku,p.step)}><Plus size={18}/> {p.step===10?'Agregar 10':'Agregar'}</button>}</fieldset>
@@ -288,8 +295,8 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
           <div className="summary" aria-live="polite">{lines.length} {lines.length===1?'artículo':'artículos'} · {count}</div>
           <div className="rows">{lines.map(l=>{
             const p=byCode.get(l.sku), q=review?.lines.find(row=>row.sku===l.sku);
-            return <div className="row" key={l.sku}><div className="thumb"><Photo product={p}/></div>
-              <div className="desc"><b>{q?.title??p?.title??l.sku}</b><small>{p?.brand} {q?.model??p?.model}</small>
+            return <div className="row" key={l.sku}><div className="thumb"><Photo product={q&&q.description!==p?.description?undefined:p}/></div>
+              <div className="desc"><b>{q?.description??p?.description??l.sku}</b>{(q||p)&&<small>{l.sku}</small>}
                 {q?<small>{q.cantidad} × {money(q.cents)}</small>:p?<>{p.cents!==undefined&&<small>{money(p.cents)} c/u</small>}<fieldset disabled={frozen}>{stepper(p,l.cantidad)}</fieldset></>:<small>{load==='loading'?'Cargando…':'No disponible'}</small>}</div>
               <div className="lineTotal">{q?money(q.subtotal):p?.cents!==undefined?money(l.cantidad*p.cents):''}
                 {!review&&<button aria-label={'Quitar '+l.sku} disabled={frozen} onClick={()=>change(l.sku,0)}><Trash2 size={17}/></button>}</div>

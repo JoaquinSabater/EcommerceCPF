@@ -3,7 +3,7 @@ import type {Pool, RowDataPacket, ResultSetHeader} from 'mysql2/promise';
 import type {DraftReceipt} from './cartCheckout';
 import {createCartReader} from './cartStore';
 import {resolveCartDraft} from './resolveCartDraft';
-import {activeList,isGuestSku} from './guestCatalog';
+import {activeList,guestIdentity,isGuestSku,requireGuestLab} from './guestCatalog';
 import {crearPedidoPreliminar} from '@/data/data';
 
 type Selection = {cartId:string; items:{sku:string;cantidad:number}[]};
@@ -36,21 +36,35 @@ function input(body:unknown, checkout:boolean):Selection {
 function sign(policy:Policy,id:number,cartId:string,quote:unknown) {
   return createHmac('sha256',policy.key).update(JSON.stringify(['guest/v1',id,cartId,quote])).digest();
 }
-async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expires:number){
+async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expires:number,lock=false){
+  if(lock){
+    // Antes de abrir la primera lectura consistente. Las subconsultas de la vista
+    // por sí solas no protegen ni duplicados de identidad ni cambios de remito.
+    await db.execute('SELECT revision FROM carrito_invitado_revision WHERE cliente_id=? FOR SHARE',[id]);
+    await db.execute('SELECT revision FROM carrito_invitado_dictamen WHERE cliente_id=? FOR SHARE',[id]);
+    await db.execute('SELECT 1 FROM clientes_auth WHERE cliente_id=? FOR SHARE',[id]);
+    await db.execute('SELECT 1 FROM vendedores v JOIN clientes c ON c.vendedor_id=v.id WHERE c.id=? FOR SHARE',[id]);
+    await db.execute("SELECT 1 FROM remitos WHERE cliente_id=? AND tipo_remito='normal' FOR SHARE",[id]);
+    await db.execute('SELECT 1 FROM pedidos p JOIN carrito_invitado_dictamen d ON d.remito_id=p.remito_id AND d.cliente_id=p.cliente_id WHERE d.cliente_id=? FOR SHARE',[id]);
+  }
   const reader=createCartReader(db);
   const account=await reader.loadAccount(id);
   if(!account) throw new GuestIssue('ACCOUNT');
-  const list=await activeList(db);
+  const list=await activeList(db,lock);
   // La aplicación recibe decisiones comerciales ya verificadas en el ERP.
   // La existencia de un remito o de una cuenta no sustituye esas validaciones.
   const [status]=await db.execute<RowDataPacket[]>(
-    'SELECT alta_verificada, recompra_verificada, condiciones_verificadas FROM carrito_invitado_habilitacion WHERE cliente_id=? LIMIT 2',[id]);
+    'SELECT alta_verificada, recompra_verificada, condiciones_verificadas, revision, referencia, vence, auth_id, vendedor_id '+
+    'FROM carrito_invitado_habilitacion WHERE cliente_id=? LIMIT 2'+(lock?' FOR SHARE':''),[id]);
   if(status.length!==1 || status[0].alta_verificada!==1) throw new GuestIssue('ACCOUNT');
   const flags=status[0];
-  if(flags.condiciones_verificadas!==1 || ![0,1].includes(flags.recompra_verificada)) throw new GuestIssue('CHECK');
+  if(!valid(Number(flags.revision)) || !valid(Number(flags.vence)) || !valid(Number(flags.auth_id)) ||
+     !valid(Number(flags.vendedor_id)) || typeof flags.referencia!=='string' || flags.referencia.length<8 ||
+     flags.condiciones_verificadas!==1 || ![0,1].includes(flags.recompra_verificada)) throw new GuestIssue('CHECK');
   const minimumCents=flags.recompra_verificada===1?policy.repeat:policy.first;
   if(!Number.isSafeInteger(minimumCents)||minimumCents<0) throw new GuestIssue('CHECK');
   const lines=[];
+  const identities: number[][]=[];
   let totalCents=0;
   for(let pos=0;pos<selection.items.length;pos+=20) {
     const chunk=selection.items.slice(pos,pos+20);
@@ -66,12 +80,15 @@ async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expir
       });
       const checked=resolveCartDraft({active:true,recipient:account.subject,expiresAtMs:expires,items},account,catalog,Date.now());
       for(const [i,line] of checked.items.entries()) {
-        const product=checked.articulos[i];
+        const product=checked.articulos[i], variant=catalog[i];
+        const identity=guestIdentity(product.item_nombre,variant.marca_nombre,product.modelo,variant.subcategoria_nombre);
+        if(!identity || variant.codigo_interno!==line.sku || !valid(variant.marca_id)) throw new GuestIssue('CHECK');
+        identities.push([product.item_id,variant.marca_id,product.subcategoria_id]);
         const cents=items[i].unitCents;
         const subtotal=cents*line.cantidad;
         totalCents+=subtotal;
         if(!valid(totalCents)) throw new GuestIssue('INVALID');
-        lines.push({...line,title:product.item_nombre,model:product.modelo,step:product.de_a_10?10:1,cents,subtotal});
+        lines.push({...line,...identity,step:product.de_a_10?10:1,cents,subtotal});
       }
     } catch(e) {
       if(e instanceof GuestIssue) throw e;
@@ -79,12 +96,17 @@ async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expir
       throw e;
     }
   }
-  if(Date.now()>=list.until) throw new GuestIssue('EXPIRED');
-  return {lines,totalCents,minimumCents,expires};
+  const until=Math.min(list.until,Number(flags.vence),expires);
+  if(Date.now()>=until) throw new GuestIssue('EXPIRED');
+  // Vincular la conformidad a la decisión y lista exactas, sin exponer datos internos al visitante.
+  const binding=[list.tag,identities,flags.revision,flags.referencia,flags.auth_id,flags.vendedor_id,flags.recompra_verificada];
+  return {lines,totalCents,minimumCents,expires:until,binding};
 }
 export async function reviewGuest(db:ReadDB,id:number,body:unknown,policy:Policy){
   const selection=input(body,false);
-  if(!valid(id)||!await createCartReader(db).loadAccount(id)) throw new GuestIssue('ACCOUNT');
+  if(!valid(id)) throw new GuestIssue('ACCOUNT');
+  await requireGuestLab(db);
+  if(!await createCartReader(db).loadAccount(id)) throw new GuestIssue('ACCOUNT');
   const [prior]=await db.execute<RowDataPacket[]>(
     'SELECT cliente_id,pedido_id FROM carrito_invitado_acuses WHERE cart_id=UNHEX(?)',[selection.cartId]);
   if(prior.length){
@@ -92,7 +114,8 @@ export async function reviewGuest(db:ReadDB,id:number,body:unknown,policy:Policy
     return {recovered:true,orderId:Number(prior[0].pedido_id)};
   }
   const result=await quote(db,id,selection,policy,Date.now()+900000);
-  return {...result,proof:sign(policy,id,selection.cartId,result).toString('hex')};
+  const {lines,totalCents,minimumCents,expires}=result;
+  return {lines,totalCents,minimumCents,expires,proof:sign(policy,id,selection.cartId,result).toString('hex')};
 }
 function orderReceipt(id:number,selection:Selection,ticket:Ticket):DraftReceipt {
   const digest=createHash('sha256').update(JSON.stringify([id,selection,ticket])).digest('hex');
@@ -100,6 +123,7 @@ function orderReceipt(id:number,selection:Selection,ticket:Ticket):DraftReceipt 
   return {
     get repeated(){return repeated},
     async find(cx){
+      await requireGuestLab(cx);
       const [clients]=await cx.execute<RowDataPacket[]>(
         "SELECT id FROM clientes WHERE id=? AND habilitado=1 AND id<>2223 AND COALESCE(razon_social,'')<>'Administrador' FOR UPDATE",[id]);
       if(clients.length!==1) throw new GuestIssue('ACCOUNT');
@@ -128,7 +152,16 @@ export async function confirmGuest(id:number,body:unknown,policy:Policy){
     if(expires<=Date.now()) throw new GuestIssue('EXPIRED');
     const codes=selection.items.map(x=>x.sku).sort();
     await cx.execute('SELECT codigo_interno FROM articulos WHERE codigo_interno IN ('+codes.map(()=>'?').join(',')+') ORDER BY codigo_interno FOR UPDATE',codes);
-    const current=await quote(cx,id,selection,policy,expires);
+    // Si alguien cambia la ficha durante el cierre esperamos su decisión y volvemos
+    // a comprobar el SKU, incluido el rubro, antes de emitir un preliminar.
+    await cx.execute(`SELECT a.codigo_interno FROM articulos a
+      JOIN items i ON i.id=a.item_id JOIN marcas m ON m.id=a.marca_id
+      JOIN subcategorias s ON s.id=i.subcategoria_id
+      JOIN categorias_principales cp ON cp.id=s.categoria_principal_id
+      LEFT JOIN item_detalle d ON d.item_id=i.id
+      WHERE a.codigo_interno IN (${codes.map(()=>'?').join(',')})
+      ORDER BY a.codigo_interno FOR SHARE`,codes);
+    const current=await quote(cx,id,selection,policy,expires,true);
     if(!timingSafeEqual(sign(policy,id,selection.cartId,current),Buffer.from(proof,'hex'))) throw new GuestIssue('CHANGED');
     if(current.totalCents<current.minimumCents) throw new GuestIssue('MINIMUM');
     if(expires<=Date.now()) throw new GuestIssue('EXPIRED');

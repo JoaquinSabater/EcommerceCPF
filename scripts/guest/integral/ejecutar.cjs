@@ -11,12 +11,16 @@ const app=path.join(tmp,'tienda');
 const env={PATH:process.env.PATH,HOME:tmp,TMPDIR:tmp,LANG:'C',TZ:'UTC',NODE_ENV:'production',NEXT_TELEMETRY_DISABLED:'1',CI:'true',
   NEXT_PUBLIC_CART_PILOT:'0',NEXT_PUBLIC_GUEST_CART:'1',GUEST_CART_ENABLED:'1',GUEST_SHOW_PRICES:'1',
   GUEST_LIST_FILE_ID:'lista-sintetica',GUEST_CART_CHECKOUT:'1',GUEST_FIRST_MIN_CENTS:'20000',GUEST_REPEAT_MIN_CENTS:'0'};
+// Aislar dos rutas ajenas al piloto. No copiar constantes de acceso de la tienda base.
+const omit=new Set(['src/app/api/prospectos/validate-token/route.ts','src/app/api/stock-ambulante/exportar/route.ts']);
 function safeCopy(src,dst){
   const st=fs.lstatSync(src);
   if(st.isSymbolicLink()||path.basename(src).startsWith('.env'))throw Error('Archivo de configuración o enlace inesperado');
   if(st.isDirectory()){fs.mkdirSync(dst);for(const file of fs.readdirSync(src))safeCopy(path.join(src,file),path.join(dst,file));return}
   assert(st.isFile());
-  if(src===path.join(source,'src/data/mysql.ts')){
+  if(omit.has(path.relative(source,src))){
+    fs.writeFileSync(dst,"export async function GET(){return new Response(null,{status:404});}\n");
+  }else if(src===path.join(source,'src/data/mysql.ts')){
     fs.writeFileSync(dst,"import type {Pool} from 'mysql2/promise';\nexport const db=new Proxy({} as Pool,{get(_target,key){const pool=(globalThis as typeof globalThis & {cpfLocalPool?:Pool}).cpfLocalPool;if(!pool)throw Error('Sin base de ensayo');const value=Reflect.get(pool,key);return typeof value==='function'?value.bind(pool):value}});\n");
   }else fs.copyFileSync(src,dst);
 }
@@ -31,12 +35,16 @@ try{
     const target=path.join(app,file);
     if(fs.statSync(target).isDirectory()){for(const kid of fs.readdirSync(target).sort())audit(path.join(file,kid));return}
     if(file==='src/data/mysql.ts')return;
+    if(omit.has(file)){
+      assert.equal(fs.readFileSync(target,'utf8'),"export async function GET(){return new Response(null,{status:404});}\n");
+      return;
+    }
     const bytes=fs.readFileSync(target);
     assert(bytes.equals(fs.readFileSync(path.join(source,file))));
     digest.update(file).update('\0').update(bytes);
   }
   for(const name of copy)audit(name);
-  console.log('Copia cotejada salvo adaptador MySQL · SHA256',digest.digest('hex'));
+  console.log('Copia cotejada salvo adaptador MySQL y dos rutas externas al ensayo (404) · SHA256',digest.digest('hex'));
   const built=spawnSync(process.execPath,['node_modules/next/dist/bin/next','build'],{cwd:app,timeout:160000,maxBuffer:10e6,encoding:'utf8',
     env:{...env,NEXT_FONT_GOOGLE_MOCKED_RESPONSES:path.join(__dirname,'fuentes.cjs'),NODE_OPTIONS:'--require='+path.join(__dirname,'aislar.cjs')}});
   if(built.status!==0){console.error((built.stdout+'\n'+built.stderr).slice(-1200));throw Error('Falló la compilación aislada')}

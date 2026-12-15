@@ -45,7 +45,7 @@ async function seed(pool,password){
   await require('../mysql/lista.cjs')(pool);
   await pool.query('ALTER TABLE clientes ADD cuit_dni VARCHAR(15), ADD nombre VARCHAR(32), ADD apellido VARCHAR(32), ADD email VARCHAR(64), ADD telefono VARCHAR(24)');
   await pool.query("UPDATE clientes SET cuit_dni=LPAD(id,11,'0'), nombre='Cliente', apellido='Sintético', email='ensayo@local.invalid',telefono='';");
-  await pool.query('ALTER TABLE clientes_auth ADD id INT NOT NULL AUTO_INCREMENT UNIQUE, ADD password_hash VARCHAR(100), ADD email_verified TINYINT NOT NULL DEFAULT 1');
+  await pool.query('ALTER TABLE clientes_auth ADD password_hash VARCHAR(100), ADD email_verified TINYINT NOT NULL DEFAULT 1');
   await pool.execute('UPDATE clientes_auth SET password_hash=? WHERE cliente_id=37',[await bcrypt.hash(password,8)]);
   assert.equal(Number((await pool.query('SELECT COUNT(*) n FROM pedido_preliminar'))[0][0].n),0);
 }

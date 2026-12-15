@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
-const precios = require('./precios.cjs');
+const {sembrar} = require('./mysql/lista.cjs');
 
 module.exports = async (pool, load) => {
   const query = async (sql, args = []) => (await pool.query(sql, args))[0];
@@ -17,7 +17,7 @@ module.exports = async (pool, load) => {
   const { getGuestCatalog } = load('@/lib/guestCatalog');
   const { reviewGuest, confirmGuest } = load('@/lib/guestOrder');
   await query(readFileSync(join(__dirname, '../../scripts/guest-orders.sql'), 'utf8'));
-  await require('./mysql/lista.cjs')(pool);
+
 
   const products = Array.from({ length: 20 }, (_, i) => ({
     sku: 'PROTEC' + String(i + 1).padStart(2, '0'),
@@ -29,7 +29,7 @@ module.exports = async (pool, load) => {
   await query('INSERT INTO articulos (codigo_interno, modelo, item_id, precio_venta, ubicacion, es_pesificado, stock_actual, code) VALUES ?', [articles]);
   await query('INSERT INTO ensayo_stock VALUES ?', [products.map(({ sku }) => [sku, 22, 2])]);
   await query('INSERT INTO ensayo_admisibles VALUES ?', [products.map(({ sku }) => [sku])]);
-  await query('UPDATE carrito_invitado_lista_arm SET ?', [precios(products)]);
+  await sembrar(pool, products);
   const stock = () => query("SELECT sku, fisico, comprometido FROM ensayo_stock WHERE sku LIKE 'PROTEC%' ORDER BY sku");
   const before = await stock();
   const catalog = await getGuestCatalog(pool, undefined, true);

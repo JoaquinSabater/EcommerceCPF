@@ -149,8 +149,14 @@ export function createCartReader(db: Pick<Pool, 'execute'>) {
         !Array.isArray(skus) || !skus.length || skus.length > 20 || !skus.every(sku) ||
         new Set(skus).size !== skus.length) return invalidCatalog();
     const requested = [...skus];
+    // El piloto invitado opera exclusivamente con Accesorios. Los enlaces previos
+    // conservan su catálogo y sus condiciones de cuenta.
+    const variant = publicOnly ? 'm.id AS marca_id, m.nombre AS marca_nombre, s.nombre AS subcategoria_nombre,' : '';
+    const taxonomy = publicOnly ? `JOIN marcas m ON m.id = a.marca_id
+       JOIN subcategorias s ON s.id = i.subcategoria_id
+       JOIN categorias_principales cp ON cp.id = s.categoria_principal_id AND cp.id = 1` : '';
     const [rows] = await db.execute<RowDataPacket[]>(
-      `SELECT a.codigo_interno, i.id AS item_id, i.nombre AS item_nombre, i.subcategoria_id,
+      `SELECT a.codigo_interno, i.id AS item_id, i.nombre AS item_nombre, i.subcategoria_id, ${variant}
               a.modelo, a.precio_venta, COALESCE(i.de_a_10, 0) AS de_a_10,
               calcular_stock_fisico(a.codigo_interno) - calcular_stock_comprometido(a.codigo_interno) AS stock_real,
               (SELECT COALESCE(NULLIF(TRIM(pic.foto_portada), ''), TRIM(pic.foto1_url))
@@ -160,10 +166,12 @@ export function createCartReader(db: Pick<Pool, 'execute'>) {
                      AND CURDATE() BETWEEN p.fecha_inicio AND p.fecha_fin AND p.descuento_percent > 0
                      AND p.max_pedidos_por_cliente > COALESCE(ca.promocion_pedidos_count, 0)) AS promo
        FROM articulos a JOIN items i ON i.id = a.item_id
+       ${taxonomy}
        JOIN clientes c ON c.id = ?
        LEFT JOIN clientes_auth ca ON ca.cliente_id = c.id
        WHERE ${enabledClient} AND i.disponible = 1 AND a.ubicacion <> 'SIN STOCK'
          AND a.es_pesificado = 0 AND a.precio_venta > 0
+         ${publicOnly ? 'AND (SELECT COUNT(*) FROM item_detalle d WHERE d.item_id = i.id) <= 1' : ''}
          AND (${publicOnly ? '0' : 'c.contenidoEspecial'} = 1 OR NOT EXISTS (
            SELECT 1 FROM item_detalle d WHERE d.item_id = i.id AND COALESCE(d.contenido_especial, 0) <> 0))
          AND a.codigo_interno IN (${requested.map(() => '?').join(',')})
@@ -187,7 +195,11 @@ export function createCartReader(db: Pick<Pool, 'execute'>) {
       const image = typeof photo === 'string' && photo.length <= 250 &&
         /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*(?:\.(?:jpg|jpeg|webp|png))?$/i.test(photo)
         ? {catalogPhoto:photo} : {};
-      return { ...image, enabled: true, authorized: true, currency: 'USD' as const, codigo_interno, modelo,
+      const guestFields = publicOnly ? {
+        marca_nombre: row.marca_nombre as unknown, marca_id: integer(row.marca_id),
+        subcategoria_nombre: row.subcategoria_nombre as unknown
+      } : {};
+      return { ...image, ...guestFields, enabled: true, authorized: true, currency: 'USD' as const, codigo_interno, modelo,
         item_nombre, precio_venta: cents / 100, stock_real, item_id, subcategoria_id,
         de_a_10: de_a_10 as 0 | 1 };
     });

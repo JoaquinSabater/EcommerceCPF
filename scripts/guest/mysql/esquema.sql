@@ -9,7 +9,8 @@ CREATE TABLE clientes (
 ) ENGINE=InnoDB;
 
 CREATE TABLE clientes_auth (
-  cliente_id INT NOT NULL PRIMARY KEY,
+  id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  cliente_id INT NOT NULL,
   promocion_pedidos_count INT NOT NULL DEFAULT 0
 ) ENGINE=InnoDB;
 
@@ -22,18 +23,23 @@ CREATE TABLE promociones (
   max_pedidos_por_cliente INT NOT NULL
 ) ENGINE=InnoDB;
 
+CREATE TABLE vendedores (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB;
+CREATE TABLE pedidos (id INT NOT NULL PRIMARY KEY,cliente_id INT NOT NULL,remito_id INT) ENGINE=InnoDB;
 CREATE TABLE remitos (
+  id INT NOT NULL PRIMARY KEY,
+  pedido_id INT,
   cliente_id INT NOT NULL,
   tipo_remito VARCHAR(20),
   estado VARCHAR(24)
 ) ENGINE=InnoDB;
 
 CREATE TABLE marcas (id INT PRIMARY KEY, nombre VARCHAR(80) NOT NULL) ENGINE=InnoDB;
-CREATE TABLE categorias (id INT PRIMARY KEY, nombre VARCHAR(80) NOT NULL) ENGINE=InnoDB;
+CREATE TABLE categorias_principales (id INT PRIMARY KEY, nombre VARCHAR(80) NOT NULL) ENGINE=InnoDB;
 CREATE TABLE subcategorias (
   id INT PRIMARY KEY,
   nombre VARCHAR(80) NOT NULL,
-  categoria_id INT NOT NULL DEFAULT 1
+  categoria_principal_id INT NOT NULL,
+  FOREIGN KEY (categoria_principal_id) REFERENCES categorias_principales(id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE items (
@@ -41,7 +47,9 @@ CREATE TABLE items (
   nombre VARCHAR(80) NOT NULL,
   subcategoria_id INT NOT NULL,
   de_a_10 TINYINT NOT NULL,
-  disponible TINYINT NOT NULL
+  disponible TINYINT NOT NULL,
+  club_sub_dolar TINYINT NOT NULL DEFAULT 0,
+  FOREIGN KEY (subcategoria_id) REFERENCES subcategorias(id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE articulos (
@@ -63,7 +71,13 @@ CREATE TABLE item_detalle (
   contenido_especial TINYINT NOT NULL DEFAULT 0,
   foto_portada VARCHAR(255),
   foto1_url VARCHAR(255),
-  descripcion VARCHAR(255)
+  descripcion VARCHAR(255),
+  categoria_best_sellers TINYINT NOT NULL DEFAULT 0,
+  categoria_magsafe TINYINT NOT NULL DEFAULT 0,
+  categoria_ofertas TINYINT NOT NULL DEFAULT 0,
+  categoria_iphone TINYINT NOT NULL DEFAULT 0,
+  categoria_nuevos_ingresos TINYINT NOT NULL DEFAULT 0,
+  FOREIGN KEY (item_id) REFERENCES items(id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE ensayo_stock (
@@ -112,11 +126,13 @@ CREATE TABLE pedido_preliminar_detalle_sugerencias (
 INSERT INTO clientes (id,habilitado,razon_social,vendedor_id) VALUES
 (37,1,'Prueba inicial',1),(38,1,'Prueba habitual',1),(39,0,'Prueba suspendida',1),(40,1,'Administrador',1);
 INSERT INTO clientes_auth(cliente_id) VALUES (37),(38);
-INSERT INTO remitos VALUES (38,'normal','entregado');
+INSERT INTO vendedores VALUES (1),(2);
+INSERT INTO pedidos VALUES (801,38,701);
+INSERT INTO remitos VALUES (701,801,38,'normal','entregado');
 INSERT INTO marcas VALUES (1,'Marca Uno'),(2,'Marca Dos');
-INSERT INTO categorias VALUES (1,'Accesorios');
+INSERT INTO categorias_principales VALUES (1,'Accesorios'),(2,'Repuestos'),(3,'Otros');
 INSERT INTO subcategorias VALUES (5,'Fundas',1),(6,'Protectores',1);
-INSERT INTO items VALUES
+INSERT INTO items (id,nombre,subcategoria_id,de_a_10,disponible) VALUES
  (1,'Funda transparente',5,0,1),(2,'Funda de silicona',5,0,1),
  (3,'Protector de cámara',6,0,1),(4,'Protector por diez',6,1,1),
  (5,'Funda reservada',5,0,1),(6,'Funda agotada',5,0,1),

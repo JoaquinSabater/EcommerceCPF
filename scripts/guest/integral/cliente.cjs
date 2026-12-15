@@ -43,13 +43,33 @@ module.exports=async ({origin,account,password,pool})=>{
     await entry('/public/carrito');
     console.log('PASS · Ambas entradas sin sesión, con piloto de propuestas de WhatsApp desactivado.');
     stage='catálogo';
-    await p.getByRole('searchbox').fill('A17 Silky');
+    const search=p.getByRole('searchbox');
+    const titles=['Diseño 74 - Silky Samsung A03S','Diseño 74 - Silky Apple iPhone 15'];
+    const headings=p.locator('article h3');
+    const find=async(term,expected)=>{
+      await search.fill(term);
+      await p.getByText(expected.length+(expected.length===1?' producto':' productos'),{exact:true}).waitFor();
+      assert.deepEqual(await headings.allTextContents(),expected);
+    };
+    await find('samsung a03s diseno 74',[titles[0]]);
+    await find(b.toLowerCase(),[titles[1]]);
+    await find('iphone Apple silky',[titles[1]]);
+    await find('74 Silky',titles);
+    await btn('Fundas').click();
+    assert.deepEqual(await headings.allTextContents(),titles);
+    for(const name of ['MagSafe','Ofertas','Accesorios']) assert.equal(await btn(name).count(),0);
+    await shot('00-catalogo');
+    console.log('PASS · Búsqueda por diseño, marca, modelo y código. Fundas como filtro, portada separada y dos variantes del mismo diseño.');
+    const assertNames=async()=>{
+      for(const name of [...titles,a,b]) await panel.getByText(name,{exact:true}).waitFor();
+      assert.equal(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth),true);
+    };
     await step(a,200);await step(b,100);
     await btn('Abrir carrito').click();
     const panel=p.locator('aside');
     await panel.getByText('USD 245,00').waitFor();
     for(const monto of ['USD 0,75 c/u','USD 0,95 c/u']) await panel.getByText(monto,{exact:true}).waitFor();
-    await shot('01-seleccion');
+    await assertNames();await shot('01-seleccion');
     const field=panel.locator('input').first();
     for(const wrong of ['1,5','-10','10000']) {
       await field.fill(wrong);await field.press('Enter');
@@ -70,19 +90,19 @@ module.exports=async ({origin,account,password,pool})=>{
     await btn('Abrir carrito').click();
     await panel.getByText('USD 245,00').waitFor();
     await btn('Revisar para confirmar').click();await p.waitForURL('**/?desde=invitado');
-    console.log('PASS · Visitante sin cuenta eligió dos fundas A17. La cuenta inhabilitada no pudo confirmar. Selección y subtotal conservados.');
+    console.log('PASS · Visitante sin cuenta eligió dos variantes de Silky. La cuenta inhabilitada no pudo confirmar. Selección y subtotal conservados.');
     stage='login';
     await go(account);
     await p.waitForURL('**/invitado?revisar=1');
     await btn('Confirmar pedido').waitFor({timeout:35000});
     assert.equal(await count(),0);
-    await panel.getByText('USD 245,00').waitFor();await shot('02-revision');
+    await panel.getByText('USD 245,00').waitFor();await assertNames();await shot('02-revision');
     stage='revocación';
-    await pool.query('UPDATE carrito_invitado_habilitacion SET alta_verificada=0 WHERE cliente_id=37');
+    await pool.query('UPDATE carrito_invitado_dictamen SET alta_verificada=0 WHERE cliente_id=37');
     await btn('Confirmar pedido').click();
     await p.getByRole('alert').filter({hasText:'habilitada'}).waitFor();
     assert.equal(await count(),0);
-    await pool.query('UPDATE carrito_invitado_habilitacion SET alta_verificada=1 WHERE cliente_id=37');
+    await pool.query('UPDATE carrito_invitado_dictamen SET alta_verificada=1 WHERE cliente_id=37');
     await btn('Revisar para confirmar').click();await btn('Confirmar pedido').waitFor();
     stage='precio';
     await pool.execute('UPDATE articulos SET precio_venta=0.85 WHERE codigo_interno=?',[a]);
@@ -110,7 +130,8 @@ module.exports=async ({origin,account,password,pool})=>{
     await btn('Confirmar pedido').waitFor();
     await panel.getByText('USD 245,00').waitFor();
     assert.equal(await count(),0);
-    console.log('PASS · La selección se pudo volver a revisar aun con catálogo incompleto. Sin envío automático.');
+    await assertNames();await shot('02b-catalogo-parcial');
+    console.log('PASS · Aun sin la primera ficha del catálogo, la revisión conserva ambos códigos, marcas y descripciones. Sin envío automático.');
     stage='confirmación';
     // Simular respuesta perdida después de guardar el pedido y validar la recuperación.
     let saved=false;
