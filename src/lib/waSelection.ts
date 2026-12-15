@@ -1,5 +1,8 @@
 // 1.5.9 · Puente de ensayo. Sólo acepta una base local sin red y activación explícita.
 import {guestStage,pendingCheckout,requirePending} from './guestPending';
+import {demandKey,flowEnabled,stockFlow} from './stockFlow';
+import {acceptStock} from './guestStock';
+import {getRateLimiter} from './rate-limit';
 import {armSeller} from './armMode';
 import {createHmac,randomInt} from 'node:crypto';
 import {NextRequest,NextResponse} from 'next/server';
@@ -285,7 +288,16 @@ async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
   s.edited=true;s.intent=intent();s.until=Date.now()+7*DAY;s.version++;
 }
 
-const guestFields:Record<string,string[]>={guestReview:['profile'],guestConfirm:['profile','expires','proof','accepted'],guestStatus:[]};
+const guestFields:Record<string,string[]>={guestReview:['profile'],guestConfirm:['profile','expires','proof','accepted'],guestStatus:[],
+  stockReview:[],stockApply:['proof','expires','quantities','extra']};
+function stockRequest(action:unknown){return action==='stockReview'||action==='stockApply'}
+async function guestAction(cx:PoolConnection,key:string,v:Parameters<typeof pendingCheckout>[2],b:Payload){
+  if(stockRequest(b.action))return stockFlow(cx,key,v,b);
+  const result=await pendingCheckout(cx,key,v,b);
+  if(flowEnabled()&&b.action==='guestConfirm'&&'orderId' in result&&result.orderId&&!('recovered' in result))
+    await acceptStock(cx,demandKey(key,v),v.items as {sku:string;cantidad:number}[],result.orderId);
+  return result;
+}
 
 // El identificador del carrito por sí solo nunca permite recuperar un pedido.
 // Cada navegador aporta además una sesión firmada sin datos de la ficha.
@@ -298,10 +310,10 @@ async function webGuest(req:NextRequest,key:string,b:Payload){
   const name='__Secure-cpf-web-guest';
   const [id,end,proof]=(req.cookies.get(name)?.value||'').split('.');
   const signed=ref32(id)&&/^\d{13}$/.test(end)&&Number(end)>Date.now()&&same(proof,mac(key,'web/session',id,end));
-  check(signed||action==='guestReview','LOGIN',401);
+  check(signed||action==='guestReview'||action==='stockReview','LOGIN',401);
   const subject=signed?id:intent();
   const attempt=mac(key,'web/intent',subject,cartId).slice(0,32);
-  const result=await transaction(db,cx=>pendingCheckout(cx,key,{subject,attempt,items:b.items},b));
+  const result=await transaction(db,cx=>guestAction(cx,key,{subject,attempt,items:b.items},b));
   const res=reply(result);
   if(!signed){
     const until=String(Date.now()+DAY);
@@ -315,6 +327,11 @@ export async function customerSelection(req:NextRequest){
     const {origin,key}=settings();
     check(req.headers.get('origin')===origin&&(!req.headers.has('sec-fetch-site')||req.headers.get('sec-fetch-site')==='same-origin'),'ORIGIN',403);
     const b=parse(await raw(req));
+    if(stockRequest(b.action)){
+      check(flowEnabled(),'OFF',404);
+      const ip=req.headers.get('x-real-ip')||req.headers.get('x-forwarded-for')||'unknown';
+      check(getRateLimiter().check('guest-stock:'+ip,30,60000).allowed,'LIMIT',429);
+    }
     if(b.source==='web')return await webGuest(req,key,b);
     const {ref,action}=b;
     check(ref64(ref)&&typeof action==='string');
@@ -355,7 +372,7 @@ export async function customerSelection(req:NextRequest){
       if(pending){
         check(s.arm&&s.accountId===null&&!current.user,'ACCOUNT',403);
         check(b.version===s.version,'STALE',409);
-        const result=await pendingCheckout(cx,key,{draft:d,subject:d.titular,attempt:s.intent,
+        const result=await guestAction(cx,key,{draft:d,subject:d.titular,attempt:s.intent,
           items:s.items.map(({sku,cantidad})=>({sku,cantidad}))},b);
         if('orderId' in result&&valid(result.orderId)&&!s.pendingId){
           s.signup=true;s.pendingId=result.orderId;delete s.otp;

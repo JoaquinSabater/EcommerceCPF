@@ -345,11 +345,13 @@ async function run({origin,account,password,pool,crearCuenta}){
     await desktop.getByText('Revisá estos cambios').waitFor();
     const review={action:'review',ref:key,version:draft.version};
     const diff=await post(desktop,review,409);
-    assert.deepEqual(diff.differences,[{sku:'PROTEC01',kind:'price',unitCents:225},{sku:'PROTEC02',kind:'stock'}]);
+    const offers=process.env.GUEST_STOCK_V162==='1';
+    assert.deepEqual(diff.differences,[{sku:'PROTEC01',kind:'price',unitCents:225},{sku:'PROTEC02',kind:'stock',...(offers?{offered:0}:{})}]);
     assert.deepEqual((await post(desktop,{ref:key,action:'open'})).items.slice(2),original.items.slice(2));
     await capture(desktop,'02-diferencias');
+    if(offers)await btn(desktop,'Aplicar cantidades disponibles').click();
     await btn(desktop,'Aceptar precio de PROTEC01').click();
-    await btn(desktop,'Quitar PROTEC02').click();
+    if(!offers)await btn(desktop,'Quitar PROTEC02').click();
     await desktop.getByText('19 códigos · 79 unidades').waitFor();
     await btn(desktop,'Descartar cambios').click();
     assert.equal(await count(),0);

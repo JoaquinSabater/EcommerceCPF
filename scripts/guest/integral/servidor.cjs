@@ -62,6 +62,7 @@ async function seed(pool,password){
   }
   if(process.env.GUEST_QUICK_V160==='1')await require('./rapido.cjs').seed(pool);
   if(process.env.GUEST_ARS_V161==='1')await require('./pesos.cjs').seed(pool);
+  if(process.env.GUEST_STOCK_V162==='1')await require('../stock162/instalar.cjs')(pool);
   if(!arm156)await pool.execute('UPDATE clientes_auth SET password_hash=? WHERE cliente_id=37',[await bcrypt.hash(password,8)]);
   assert.equal(Number((await pool.query('SELECT COUNT(*) n FROM pedido_preliminar'))[0][0].n),0);
 }

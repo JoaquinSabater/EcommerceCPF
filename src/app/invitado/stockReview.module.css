@@ -1,0 +1,21 @@
+.box {max-width:610px;margin:16px auto;padding:clamp(14px,3vw,22px);border:1px solid #dce3ea;border-radius:16px;background:white;}
+.box h1 {font-size:22px;font-weight:700;letter-spacing:-.7px}
+.box p {margin:8px 0;color:#475c72}
+.row,.balance>div {display:flex;justify-content:space-between;align-items:center;gap:10px}
+.row {border-top:1px solid #dce3ea;padding:14px 0}
+.row label {font-size:12px;text-align:center}
+.row input {display:block;width:76px;min-height:44px;border-radius:10px;border:1px solid #b4c1d3;text-align:center;font-size:17px}
+.box small {display:block;color:#52637b;font-size:13px}
+.box [role=alert]{color:#a12d11}
+.row>strong {color:#963514;font-size:14px}
+.balance {background:#eef6f4;border-radius:12px;padding:14px;margin:8px 0}
+.balance b:last-child {font-size:18px;text-align:right}
+.balance p {margin-bottom:0}
+.box fieldset {min-width:0;border:none;margin:15px 0 7px;padding:0}
+.box legend {font-weight:700}
+.option {display:flex;gap:12px;align-items:center;cursor:pointer;min-height:44px;padding:10px 0;border-bottom:1px solid #e7edf2}
+.option input {flex:none;width:19px;height:19px;accent-color:#c64300}
+.box>button {width:100%;margin:4px 0;color:#304760}
+.box [data-rate-notice] {margin-bottom:14px}
+.box .main {color:#111b25;background:#ff762f;min-height:48px}
+@media(max-width:380px){.balance>div{flex-wrap:wrap}.row{font-size:14px}.row input{width:62px}}

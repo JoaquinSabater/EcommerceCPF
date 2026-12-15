@@ -133,6 +133,17 @@ async function run({page,origin,pool}){
   assert.equal(await count(),before);
   console.log('PASS · Web móvil. Cambio de provincia borra la localidad homónima y exige reconfirmar la dirección. IVA sin valor inicial, ficha y precios visibles antes de aceptar.');
   const {probarCompleto,probarParciales,recargarEstado}=require('./simular-erp.cjs');
+  if(process.env.GUEST_STOCK_V162==='1'){
+    const stock=require('../integral/faltantes.cjs');
+    const cart={cartId:randomBytes(16).toString('hex'),items,until:Date.now()+3600000};
+    await page.evaluate(data=>sessionStorage.setItem('cpf.invitado.v1',JSON.stringify(data)),cart);
+    await page.reload();await open();
+    await stock.start({page,pool,capture,web:true});
+    await review(items,completo);
+    await stock.late({page,pool,profile:completo});
+    assert.equal(await count(),before);
+    await card.waitFor();
+  }
   for(const profile of [parcial,completo]){
     const auto=profile===completo;
     const disponibles=await stockAntes(pool);

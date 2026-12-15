@@ -344,6 +344,8 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   },[]);
   const refreshing=advanced&&load==='loading';
   const frozen=busy||!!review||uncertain||recheck||refreshing;
+  const offers=new Map(issues.filter(d=>d.offered!=null).map(d=>[d.sku,d.offered!]));
+  const adjusted=lines.map(l=>({...l,cantidad:Math.min(l.cantidad,offers.get(l.sku)??l.cantidad)})).filter(l=>l.cantidad>0);
   const priceSummary=review?money(review.totalCents):advanced&&(cannotReview||(issues.length>0&&refreshing))?'A verificar':priced?money(amount):'Al ingresar';
   const progress=quick&&priced&&!cannotReview&&!issues.length&&!frozen&&!order&&units>0?quick:undefined;
   const count=units.toLocaleString('es-AR')+(units===1?' unidad':' unidades');
@@ -358,10 +360,15 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     markGuest(true);done(id);preview(null);setUndo(null);save(fresh());say('');checkout(false);open(true);
   }
   if(guestMode&&guestForm&&cart)return <GuestCheckout
+    basket={cart.items}
     request={async body=>{
       if(cart.until<=Date.now()&&body.action!=='guestStatus')throw Object.assign(Error(),{code:'EXPIRED'});
       if(body.action==='guestConfirm')sessionStorage.setItem(recovery,cart.cartId);
-      return pendingRequest({...body,source:'web',cartId:cart.cartId,items:cart.items});
+      const data=await pendingRequest({...body,source:'web',cartId:cart.cartId,items:cart.items});
+      if(body.action==='stockApply'){
+        setUndo(cart.items);save({...cart,items:data.items});sessionStorage.removeItem(recovery);
+      }
+      return data;
     }}
     onDone={guestDone} onClose={()=>{checkout(false);open(true)}}/>;
   return <main className={styles.shop} data-paged={advanced?'yes':'no'} data-fast={quickEnabled&&fast}>
@@ -444,6 +451,10 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         !units?<div className="empty"><ShoppingBag size={35}/><h3>Tu carrito está vacío</h3><p>Agregá un artículo para empezar.</p></div>:
         <>
           <div className="summary" aria-live="polite">{lines.length} {lines.length===1?'artículo':'artículos'} · {count}</div>
+          {!!offers.size&&!frozen&&adjusted.length>0&&<button className="link" onClick={()=>{
+            if(locked.current)return;
+            setUndo(lines);save({...fresh(),items:adjusted});say('Verificá el nuevo importe antes de confirmar.');
+          }}>Aplicar cantidades disponibles</button>}
           <div className="rows" tabIndex={advanced?0:undefined} aria-label="Artículos elegidos">{lines.map(l=>{
             const p=byCode.get(l.sku), q=review?.lines.find(row=>row.sku===l.sku);
             const changes=q?[]:issues.filter(d=>d.sku===l.sku);
@@ -453,7 +464,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
                 {changes.map(d=>
                   <small className="notice" key={d.kind}>
                     {d.kind==='price'?'Cambió el precio unitario.':
-                      d.kind==='stock'?'La cantidad solicitada supera la disponible.':
+                      d.kind==='stock'?(d.offered===0?'Sin unidades para ofrecer.':d.offered?'Podés llevar hasta '+d.offered+' unidades.':'La cantidad solicitada supera la disponible.'):
                       d.kind==='step'?'Ahora se vende de a '+d.step+'.':'No disponible para este pedido.'}
                   </small>)}
                 {refreshLine?<small>{load==='failed'?'A verificar':'Actualizando…'}</small>:q?<small><Price prefix={q.cantidad+' × '} cents={q.cents}/></small>:p?<>{p.cents!==undefined&&<small><Price cents={p.cents} suffix=" c/u"/></small>}<fieldset disabled={frozen}>{stepper(p,l.cantidad)}</fieldset></>:<small>{load==='loading'?'Cargando…':'No disponible'}</small>}</div>
@@ -461,7 +472,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
                 {!review&&<button aria-label={'Quitar '+l.sku} disabled={frozen} onClick={()=>change(l.sku,0)}><Trash2 size={17}/></button>}</div>
             </div>;
           })}</div>
-          {missing&&!review&&!recheck&&load==='loaded'&&<p role="alert">Quitá los artículos que ya no están disponibles para continuar.</p>}
+          {missing&&!review&&!recheck&&load==='loaded'&&<p role="alert">{guestMode&&process.env.NEXT_PUBLIC_GUEST_STOCK_V162==='1'?'Al comprar como invitado podés revisar los faltantes.':'Quitá los artículos que ya no están disponibles para continuar.'}</p>}
           <div className="total"><span>Subtotal</span><b>{priceSummary}</b></div>
           {progress&&<QuickProgress amount={amount} minimum={progress.minimumCents} benefits={progress.benefits}/>}
           {recheck?<button disabled={busy} className="action" onClick={()=>submit('revisar')}>Verificar envío anterior</button>:review?<><p>Precios con IVA incluido. Envío aparte. Confirmar envía un pedido preliminar y no genera un cobro.</p>
@@ -474,7 +485,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
               <button className="action" onClick={()=>submit('revisar',true)}>Simular ingreso habilitado</button>
               <button className="edit" onClick={()=>{login(false);open(false)}}>Seguir eligiendo</button></>:
             <><p>Precios con IVA incluido. Envío aparte. Agregar productos no reserva stock.</p>
-              {guestMode&&<button className="action" disabled={frozen||cannotReview||!local} onClick={()=>checkout(true)}>Comprar como invitado</button>}
+              {guestMode&&<button className="action" disabled={frozen||!local||(process.env.NEXT_PUBLIC_GUEST_STOCK_V162==='1'?invalidCodes.length>0||load==='failed':cannotReview)} onClick={()=>checkout(true)}>Comprar como invitado</button>}
               <button className="action" disabled={busy||uncertain||cannotReview||refreshing} onClick={()=>submit('revisar')}>
                 {busy?'Revisando…':guestMode?'Ya tengo cuenta':'Revisar para confirmar'}<ChevronRight size={19}/></button>
               <div className="privacy"><LockKeyhole size={14}/>Guardado en esta pestaña hasta 24 h.</div>

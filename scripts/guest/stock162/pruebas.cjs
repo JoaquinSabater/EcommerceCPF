@@ -1,0 +1,151 @@
+'use strict';
+// Laboratorio sintético de stock, demanda y conversión por detalle.
+const assert=require('node:assert/strict');
+const {randomBytes}=require('node:crypto');
+const {finalItems}=require('../whatsapp/arm/selecciones.json');
+const {referencias}=require('../mysql/lista.cjs');
+const {publicar}=require('../erp/lista.cjs'),{ficha}=require('../erp/lista.test.cjs');
+const {probarParciales}=require('../arm158/simular-erp.cjs');
+const key=()=>randomBytes(32).toString('hex');
+const trace=s=>console.log('PASS · Stock 1.6.2 · '+s);
+module.exports=async (pool,load)=>{
+  await require('../arm158/sembrar.cjs')(pool);
+  await require('./instalar.cjs')(pool);
+  const sample=finalItems.map(({sku,cantidad})=>({sku,cantidad}));
+  const products=finalItems.map(({sku,unitCents})=>({sku,unit_cents:unitCents,step:1}));
+  const sql=async(q,a=[])=>(await pool.execute(q,a))[0];
+  await pool.query('INSERT INTO articulos(codigo_interno,modelo,item_id,precio_venta,ubicacion,es_pesificado) VALUES ?',
+    [products.map(({sku,unit_cents})=>[sku,sku,3,unit_cents/100,'SALA',0])]);
+  await pool.query('INSERT INTO ensayo_stock VALUES ?',[products.map(({sku})=>[sku,22,2])]);
+  await pool.query('INSERT INTO ensayo_admisibles VALUES ?',[products.map(({sku})=>[sku])]);
+  const cx=await pool.getConnection();
+  try{
+    assert.equal((await publicar(cx,ficha([...products,...referencias],{version:'12.0'}),'lista-sintetica')).estado,'activa');
+  }finally{cx.release()}
+  const {inspectStock,acceptStock,checkStockChoice}=load('@/lib/guestStock');
+  const {transaction}=load('@/lib/waDraft');
+  const tx=fn=>transaction(pool,fn),k=key();
+  const inspect=(items=sample,id=k)=>tx(c=>inspectStock(c,items,id));
+  const choose=items=>tx(c=>checkStockChoice(c,items));
+  const accept=(items,id=k,order)=>tx(c=>acceptStock(c,id,items,order));
+  const remaining=(sku,n)=>sql('UPDATE ensayo_stock SET fisico=comprometido+? WHERE sku=?',[n,sku]);
+  const demand=(id=k)=>sql('SELECT sku,solicitada,ofrecida,aceptada FROM carrito_demanda_162 WHERE clave=UNHEX(?) ORDER BY sku',[id]);
+  const one=(cantidad,sku='TEST0004')=>[{sku,cantidad}];
+  await assert.rejects(inspect(),{code:'OFF'});
+  Object.assign(process.env,{GUEST_STOCK_V162:'1',GUEST_QUICK_V160:'1'});
+  for(const invalid of [[],one(0),one(10.5),one('10'),one(10000),one(1,'A'),[...sample,sample[0]]])
+    await assert.rejects(inspect(invalid),{code:'INVALID'});
+  await assert.rejects(inspect(sample,'x'),{code:'INVALID'});
+  await assert.rejects(choose([...sample,...one(10)]),{code:'INVALID'});
+  const full=await inspect();
+  assert.deepEqual(full,{issues:[],suggestions:[],totalCents:20500,minimumCents:20000});
+  assert.equal((await choose(sample)).length,20);
+  assert.deepEqual(await demand(),[]);
+  trace('20 códigos, 83 unidades, USD 205. Límites, duplicados, cantidades y bandera de ensayo.');
+  await remaining('TEST0004',26);
+  assert.equal((await inspect(one(30),key())).issues[0].offered,20);
+  const step=await inspect(one(13),key());
+  assert.equal(step.issues[0].kind,'step');
+  assert.equal(step.issues[0].offered,10);
+  await remaining('TEST0004',9);
+  assert.equal((await inspect(one(20),key())).issues[0].offered,0);
+  await assert.rejects(choose(one(20)),{code:'CHANGED'});
+  await remaining('TEST0004',500);
+  const unavailable=await inspect(one(1,'TEST0005'),key());
+  assert.deepEqual(unavailable.issues,[{sku:'TEST0005',offered:0,requested:1,step:1,kind:'unavailable'}]);
+  await assert.rejects(tx(async c=>{
+    await c.execute("UPDATE articulos SET precio_venta=0.01 WHERE codigo_interno='PROTEC01'");
+    return checkStockChoice(c,sample);
+  }),{code:'CHANGED'});
+  trace('Múltiplos, agotados, variante restringida y precio discordante.');
+  await remaining('PROTEC20',3);
+  const [r,...others]=await Promise.all(Array.from({length:4},()=>inspect()));
+  assert(others.every(x=>JSON.stringify(x)===JSON.stringify(r)));
+  assert.equal(r.totalCents,19750);
+  assert.equal(r.issues.length,1);assert.equal(r.issues[0].offered,3);
+  assert(r.suggestions.length>0&&r.suggestions.length<=5&&r.suggestions.every(s=>s.available===s.step));
+  assert(r.suggestions.some(s=>s.sku!=='PROTEC20'&&s.unitCents===250&&sample.some(l=>l.sku===s.sku)));
+  assert.doesNotMatch(JSON.stringify(r),/"(libre|free|stock_real|item_id|clave|fisico|comprometido|cliente_id)":/);
+  assert.deepEqual(await demand(),[{sku:'PROTEC20',solicitada:6,ofrecida:3,aceptada:null}]);
+  // El catálogo sin ranking ya sugirió surtido. Con un corte íntegro, priorizar
+  // el modelo disponible que encabeza ventas sin divulgar cifras del ERP.
+  await sql('CREATE TABLE carrito_invitado_ranking_arm (sku VARCHAR(30) PRIMARY KEY, desde DATE, hasta DATE, unidades INT, centavos BIGINT, continuidad TINYINT, dispersion TINYINT, cobertura TINYINT, verificado TINYINT)');
+  const {from,through}=load('@/lib/guestQuick').quickWindow(Date.now());
+  await sql("INSERT INTO carrito_invitado_ranking_arm VALUES ('PROTEC19',?,?,45,11250,1,1,1,1),('PROTEC18',?,?,52,13000,1,1,1,0)",
+    [from,through,from,through]);
+  const ranked=await inspect();
+  assert.equal(ranked.suggestions[0].sku,'PROTEC19');
+  assert.equal(ranked.suggestions[0].available,1);
+  assert.doesNotMatch(JSON.stringify(ranked),/11250|13000|continuidad|verificado/);
+  const voluntary=key();
+  await inspect(sample,voluntary);
+  const less=structuredClone(sample);
+  less[19].cantidad=1;
+  await accept(less,voluntary);
+  const [rebate]=await sql('SELECT aceptada, faltante_tras_ajuste FROM carrito_resultado_162 WHERE sku=? AND aceptada=1',['PROTEC20']);
+  assert.deepEqual(rebate,{aceptada:1,faltante_tras_ajuste:3});
+  await sql("UPDATE carrito_intencion_162 SET entorno='interno' WHERE clave=UNHEX(?)",[voluntary]);
+  trace('Ranking verificado de 14 días. Una reducción voluntaria adicional no se suma al faltante del ERP.');
+  const adjusted=structuredClone(sample);
+  adjusted[19].cantidad=3;adjusted[1].cantidad++;
+  await assert.rejects(accept(sample),{code:'CHANGED'});
+  await accept(adjusted);
+  assert.equal((await inspect(adjusted)).totalCents,20000);
+  assert.deepEqual(await demand(),[{sku:'PROTEC20',solicitada:6,ofrecida:3,aceptada:3}]);
+  trace('6 → 3, USD 197,50. Se puede agregar un modelo elegido y alcanzar USD 200. Cuatro consultas y una sola incidencia.');
+  const other=key();
+  for(let i=0;i<4;i++)await remaining(sample[i].sku,i);
+  const result=await inspect(sample,other);
+  assert.equal(result.issues.length,5);
+  assert.equal(result.issues[0].offered,0);
+  await accept([],other);
+  assert((await demand(other)).every(l=>l.aceptada===0));
+  for(let i=0;i<4;i++)await remaining(sample[i].sku,20);
+  await sql("UPDATE articulos SET modelo='PROTEC20' WHERE codigo_interno='TEST0003'");
+  await sql("UPDATE articulos SET modelo='PROTEC20' WHERE codigo_interno='TEST0004'");
+  const compatible=(await inspect(sample,key())).suggestions.filter(x=>x.forSku);
+  assert.deepEqual(compatible.map(x=>x.sku),['TEST0003']);
+  trace('Cinco faltantes, retiro y alternativa compatible. Se excluye una variante de otra marca.');
+  await remaining('PROTEC20',20);
+  const {pendingCheckout}=load('@/lib/guestPending');
+  const v={attempt:key().slice(0,32),subject:key().slice(0,32),items:sample};
+  const secret=key();
+  const profile={business:'Comercio ficticio',cuit:'30000003308',contact:'Ensayo sintético',phone:'1100000330',
+    email:'prueba330@example.invalid',address:'Calle de prueba 123',city:'Ciudad de ensayo',province:'Buenos Aires',zip:'8000',
+    nombre:'Nombre de ensayo',apellido:'Apellido de ensayo',provincia_id:101,localidad_id:501,condicion_iva_id:71};
+  const {proof,expires}=await tx(c=>pendingCheckout(c,secret,v,{action:'guestReview',profile}));
+  const confirm=async c=>{
+    const {orderId}=await pendingCheckout(c,secret,v,{action:'guestConfirm',profile,proof,expires,accepted:true});
+    await acceptStock(c,k,sample,orderId);
+    return orderId;
+  };
+  await assert.rejects(tx(async c=>{await confirm(c);throw Error('revertir')}),/revertir/);
+  assert.equal((await demand()).length,1);
+  const id=await tx(confirm);
+  await accept(sample,k,id);
+  await assert.rejects(accept(adjusted,k,id),{code:'CHECK'});
+  await assert.rejects(accept(sample),{code:'USED'});
+  const resultRows=()=>sql('SELECT * FROM carrito_resultado_162 WHERE preliminar=? ORDER BY sku',[id]);
+  const counts=await resultRows();
+  assert.equal(counts.length,20);
+  assert.equal(counts[19].faltante_observado,3);
+  assert.equal(counts[19].faltante_tras_ajuste,0);
+  assert(counts.every(r=>r.entorno==='ensayo'&&r.convertida===null&&r.comprada===null));
+  trace('Recuperación de unidades, reversión y reintento del preliminar. Sin conteo de ventas al ingresar.');
+  const before=await sql("SELECT sku,calcular_stock_fisico(sku)-calcular_stock_comprometido(sku) disponible FROM ensayo_stock WHERE sku LIKE 'PROTEC%' ORDER BY sku");
+  await probarParciales(pool,id,'web',async stage=>{
+    const rows=await resultRows();
+    assert.equal(rows.length,20);
+    assert.equal(rows.filter(r=>r.convertida!=null).length,{aprobado:0,parcial:12,completo:20}[stage]);
+    assert(rows.every(r=>r.comprada===null));
+  },before);
+  await sql("INSERT INTO carrito_compra_162 VALUES (992,'PROTEC01',1,5,1),(992,'PROTEC20',1,6,1),(993,'PROTEC19',1,4,0)");
+  let rows=await resultRows();
+  assert.equal(rows[0].comprada,5);
+  assert(rows.slice(1).every(r=>r.comprada===null));
+  await sql("INSERT INTO carrito_compra_162 VALUES (992,'PROTEC01',2,0,0),(993,'PROTEC20',1,6,1)");
+  rows=await resultRows();
+  assert.equal(rows[0].comprada,null);assert.equal(rows[19].comprada,6);
+  assert.deepEqual(await sql('SELECT * FROM carrito_quiebres_162'),[]);
+  trace('12 + 8 códigos convertidos. Compra solo con respaldo por código y documento correcto. Reversión, entrega parcial y exclusión de ensayos.');
+};

@@ -12,7 +12,7 @@ import styles from './selection.module.css';
 type Item={sku:string;title:string;cantidad:number;unitCents:number};
 type Draft={version:number;revision:number;account:boolean;signup:boolean;items:Item[];digital?:boolean};
 type Edit={sku:string;title:string;quantity:string;unitCents?:number;accepted?:number};
-type Difference={sku:string;kind:'stock'|'price'|'step'|'unavailable';unitCents?:number;step?:number};
+type Difference={sku:string;kind:'stock'|'price'|'step'|'unavailable';unitCents?:number;step?:number;offered?:number};
 type Review={proof:string;expires:number;minimumCents:number;totalCents:number;canConfirm:boolean;
   lines:{sku:string;description?:string;cantidad:number;cents:number;subtotal:number}[]};
 type Action='open'|'login'|'verify'|'save'|'signup'|'review'|'confirm';
@@ -30,7 +30,7 @@ const tips:Record<string,string>={
   LIMIT:'Alcanzaste el límite de intentos. Volvé a intentarlo más tarde.'
 };
 const differenceText=(d:Difference)=>d.kind==='price'&&d.unitCents!=null?<>Nuevo precio por unidad de <Price cents={d.unitCents} inline/></>:
-  d.kind==='stock'?'Stock insuficiente. Reducí la cantidad o quitá el artículo.':
+  d.kind==='stock'?(d.offered===0?'Sin unidades para ofrecer. Quitalo o buscá otra opción.':d.offered?'Podés llevar hasta '+d.offered+' unidades.':'Stock insuficiente. Reducí la cantidad o quitá el artículo.'):
   d.kind==='step'?'Ahora se vende en múltiplos de '+d.step+'.':'Por ahora no disponible. Quitalo para continuar.';
 const editable=(draft:Draft):Edit[]=>draft.items.map(row=>({...row,quantity:String(row.cantidad)}));
 
@@ -189,6 +189,8 @@ export default function Selection(){
       ...items.filter(r=>!known.has(r.sku)).map(r=>({sku:r.sku,title:'Artículo a verificar',quantity:String(r.cantidad)}))]);
   }
   const invalid=rows.some(row=>!valid(row.quantity));
+  const offers=new Map(differences.filter(d=>d.offered!=null).map(d=>[d.sku,d.offered!]));
+  const adjusted=rows.map(r=>offers.has(r.sku)?{...r,quantity:String(Math.min(Number(r.quantity),offers.get(r.sku)!))}:r).filter(r=>r.quantity!=='0');
   const units=rows.reduce((sum,row)=>sum+Number(row.quantity),0);
   const total=review?.totalCents??(invalid||rows.some(row=>row.unitCents==null)?null:
     rows.reduce((sum,row)=>sum+Number(row.quantity)*(row.accepted??row.unitCents!),0));
@@ -213,9 +215,12 @@ export default function Selection(){
   </form>;
 
   if(checkout&&draft?.digital&&!draft.account)return <GuestCheckout
-    request={body=>{
+    basket={draft.items}
+    request={async body=>{
       if(!link.current||location.hash!=='#'+link.current)throw Error('Selección vencida');
-      return pendingRequest({...body,ref:link.current,version:draft.version});
+      const result=await pendingRequest({...body,ref:link.current,version:draft.version});
+      if(body.action==='stockApply')showDraft({...draft,items:result.items,version:result.version});
+      return result;
     }}
     onClose={()=>{showCheckout(false);void send('open')}}
     onDone={(id,next)=>{clear();setNotice('');setAlert('');setPending(true);setStage(next);setOrder(id);showCheckout(false)}}/>;
@@ -295,6 +300,8 @@ export default function Selection(){
             {differences.length>0&&<div role="alert" className={styles.issueList}>
               <h2>Revisá estos cambios</h2>
               <ul>{differences.map(d=><li key={d.sku+d.kind}><b>{d.sku}</b> · {differenceText(d)}</li>)}</ul>
+              {!!offers.size&&adjusted.length>0&&!dirty&&<button className={styles.secondary} disabled={busy||!!blocked}
+                onClick={()=>change(adjusted)}>Aplicar cantidades disponibles</button>}
               <p>Conservamos los demás artículos. Guardá los cambios y volvé a revisar.</p>
             </div>}
             {draft.account&&!blocked&&!review&&!dirty&&!differences.length&&<Combine busy={busy} items={draft.items} apply={merge}/>}

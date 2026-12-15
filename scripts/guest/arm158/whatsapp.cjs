@@ -75,6 +75,7 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
     assert.equal(await p.locator('[data-sku]').count(),20);
     console.log('PASS · WhatsApp. Filtro local del enlace verificado, mínimo y total de los 20 códigos sin alterar la selección.');
   }
+  if(process.env.GUEST_STOCK_V162==='1')await require('../integral/faltantes.cjs').start({page:p,pool,capture:f=>capture(p,f)});
   await button('Comprar como invitado').click();
   await title('Datos para tu pedido').waitFor();
   assert.equal(await p.locator('input[type=password]').count(),0);

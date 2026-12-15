@@ -6,9 +6,11 @@ import {guestInvalidFields,guestLimits,normalizeGuestProfile,type GuestProfile} 
 import type {Progress} from './pendingRequest';
 import {useGuestCatalogs} from './useGuestCatalogs';
 import {Price,RateNotice} from './GuestMoney';
+import StockReview,{type StockPlan} from './StockReview';
 import css from './guestCheckout.module.css';
 
 type Props={
+  basket:{sku:string;cantidad:number}[];
   request:(body:Record<string,unknown>)=>Promise<unknown>;
   onClose:()=>void;
   onDone:(orderId:number,progress?:Progress)=>void;
@@ -70,7 +72,12 @@ function isReview(value:unknown):value is Review{
   return sum===r.totalCents;
 }
 
-export default function GuestCheckout({request,onClose,onDone}:Props){
+export default function GuestCheckout({request,onClose,onDone,basket}:Props){
+  const enabled=process.env.NEXT_PUBLIC_GUEST_STOCK_V162==='1';
+  const [plan,setPlan]=useState<StockPlan|null>(null);
+  const [checking,setChecking]=useState(enabled);
+  const [stockProblem,setProblem]=useState('');
+  const initialRequest=useRef(request);
   const [profile,setProfile]=useState<GuestProfile>(initial);
   const {provincias,iva,localidades,error:catalogError,retry}=useGuestCatalogs(profile.provincia_id);
   const [invalid,setInvalid]=useState<Field[]>([]);
@@ -87,6 +94,42 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
   const alert=useRef<HTMLDivElement>(null);
   const form=useRef<HTMLFormElement>(null);
   const phase=uncertain?'status':review?'review':'profile';
+
+  async function inspect(send:Props['request'],changed=false,complete=false){
+    setChecking(true);setProblem('');setPlan(null);
+    try{
+      const snapshot=await send({action:'stockReview'}) as StockPlan;
+      if(!alive.current)return;
+      if(snapshot.issues.length||complete&&snapshot.suggestions.length){setPlan(snapshot);notify('')}
+      else if(complete)notify('No encontramos opciones adicionales para esta selección. Agregá otro artículo en el carrito o consultanos por WhatsApp.');
+      else if(changed)notify(messages.CHANGED);
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      setProblem(code==='USED'?'Ya recibimos este pedido. Volvé al carrito y consultá el estado.':
+        code==='STALE'?'La selección cambió. Volvé al carrito y revisá los cambios.':
+        'No pudimos verificar las cantidades. Tu selección sigue guardada.');
+    }finally{if(alive.current)setChecking(false)}
+  }
+  useEffect(()=>{
+    if(!enabled)return;
+    const id=window.setTimeout(()=>{void inspect(initialRequest.current)},0);
+    return ()=>window.clearTimeout(id);
+    // Una revisión al abrir. Una edición nunca debe reiniciar el formulario.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[enabled]);
+  async function apply(quantities:number[],extra:string){
+    if(lock.current||!plan)return;
+    lock.current=true;setBusy(true);
+    try{
+      await request({action:'stockApply',proof:plan.proof,expires:plan.expires,quantities,extra});
+      if(alive.current){setPlan(null);edit('Ajustes guardados. Revisá los artículos y el importe antes de confirmar.')}
+    }catch(e){
+      if(!alive.current)return;
+      const code=(e as {code?:string})?.code;
+      if(code==='CHANGED'||code==='EXPIRED')await inspect(request,true);
+      else setProblem('No pudimos comprobar el ajuste. Volvé al carrito para recuperar tu selección.');
+    }finally{lock.current=false;if(alive.current)setBusy(false)}
+  }
 
   useEffect(()=>{
     alive.current=true;
@@ -194,6 +237,9 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
     }catch(e){
       if(!alive.current)return;
       const code=(e as {code?:string}|null)?.code;
+      if(enabled&&code==='CHANGED'&&action!=='guestStatus'){
+        edit();await inspect(request,true);return;
+      }
       const reason=code&&Object.hasOwn(messages,code)?messages[code]:undefined;
       if(action==='guestStatus'||code==='USED'||(action==='guestConfirm'&&!reason)){
         hold(true);edit(action==='guestStatus'?
@@ -219,6 +265,15 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
   }
   const missing=review?Math.max(0,review.minimumCents-review.totalCents):0;
   const units=review?.lines.reduce((sum,l)=>sum+l.cantidad,0);
+  if(checking||stockProblem||plan)return <main className={css.page}>
+    <header className={css.bar}><div className={css.wrap}><b>cellphonefree</b><span>Compra mayorista</span></div></header>
+    <div className={css.wrap}>
+      {checking?<p className={css.notice} role="status">Verificando las cantidades…</p>:
+        stockProblem?<div className={css.notice} role="alert">{stockProblem}
+          <button type="button" className={css.back} onClick={onClose}>Volver al carrito</button></div>:
+        plan&&<StockReview key={plan.proof} plan={plan} busy={busy} basket={basket} back={onClose} apply={apply}/>}
+    </div>
+  </main>;
   return <main className={css.page}>
     <header className={css.bar}>
       <div className={css.wrap}>
@@ -268,7 +323,8 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
           <div className={css.total}><span>Mercadería</span><b><Price cents={review.totalCents}/></b></div>
           <RateNotice refreshKey={review.expires}/>
           <p>Mínimo de compra <Price cents={review.minimumCents} inline short/> en mercadería.</p>
-          {missing>0&&<div className={css.notice} role="alert">Te faltan <Price cents={missing} inline/> para llegar al mínimo. Volvé al carrito para agregar productos.</div>}
+          {missing>0&&<div className={css.notice} role="alert">Te faltan <Price cents={missing} inline/> para llegar al mínimo. Volvé al carrito para agregar productos.
+            {enabled&&<button type="button" className={css.link} onClick={()=>void inspect(request,false,true)}>Ver opciones para completar el mínimo</button>}</div>}
           <div className={css.shipping}><Truck size={20} aria-hidden/>Envío a cotizar por separado</div>
           <p>El pedido quedará pendiente de validación por Administración y Ventas. En este paso no se cobra ni se reserva stock.</p>
           <label className={css.check}>

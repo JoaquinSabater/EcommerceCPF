@@ -7,7 +7,7 @@ import {armSeller} from './armMode';
 
 type DB=Pick<Pool,'execute'>;
 type Line={sku:string;cantidad:number;unitCents:number};
-export type GuestDifference={sku:string;kind:'price'|'stock'|'step'|'unavailable';unitCents?:number;step?:number};
+export type GuestDifference={sku:string;kind:'price'|'stock'|'step'|'unavailable';unitCents?:number;step?:number;offered?:number};
 const positive=(n:unknown)=>Number.isSafeInteger(n) && Number(n)>0;
 function fail(code:'INVALID'|'ACCOUNT'|'CHECK'|'CHANGED'):never{
   throw Object.assign(new Error(code),{code});
@@ -66,7 +66,12 @@ export async function guestDifferences(db:DB,id:number,items:Line[],first?:First
   for(const {sku,cantidad,unitCents} of items){
     const item=status.get(sku);
     if(!item){changes.push({sku,kind:'unavailable'});continue;}
-    if(item.available<cantidad||item.available<item.step)changes.push({sku,kind:'stock'});
+    if(item.available<cantidad||item.available<item.step){
+      const show=process.env.GUEST_STOCK_V162==='1'&&process.env.NEXT_PUBLIC_GUEST_STOCK_V162==='1'&&
+        process.env.GUEST_SHOW_PRICES==='1'&&Number.isSafeInteger(item.available);
+      const offered=Math.max(0,Math.floor(Math.min(item.available,cantidad)/item.step)*item.step);
+      changes.push({sku,kind:'stock',...(show?{offered}:{})});
+    }
     if(cantidad%item.step!==0)changes.push({sku,kind:'step',step:item.step});
     if(item.unitCents!==unitCents)changes.push({sku,kind:'price',unitCents:item.unitCents});
   }
