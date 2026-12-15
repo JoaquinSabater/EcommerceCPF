@@ -52,9 +52,8 @@ module.exports=async(pool,load)=>{
     await empty();
     console.log('PASS · Sin opciones explícitas o con vendedor obligatorio se conserva el intento. Cero pedidos.');
     await cx.query('ALTER TABLE pedido_preliminar MODIFY vendedor_id INT NULL');
-    await cx.query('ALTER TABLE pedidos ADD vendedor_id INT NOT NULL');
-    await assert.rejects(review(request()),contract);
-    await cx.query('ALTER TABLE pedidos MODIFY vendedor_id INT NULL');
+    // Esta variante parte de pedidos con vendedor opcional desde su creación.
+    // Las pruebas de vendedor obligatorio usan la plantilla técnica independiente.
     await assert.rejects(reviewGuest(pool,37,request(),rules),account);
     await assert.rejects(reviewGuest(pool,37,request(),{...rules,first:1},who),contract);
     await assert.rejects(review({...request(),series:who.series}),{code:'INVALID'});

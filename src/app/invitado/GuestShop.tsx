@@ -1,6 +1,6 @@
 'use client';
 import GuestCheckout from './GuestCheckout';
-import {pendingNotice,pendingRequest} from './pendingRequest';
+import {pendingNotice,pendingRequest,type Progress} from './pendingRequest';
 import {useState,useMemo,useEffect,useRef} from 'react';
 import {Check,ChevronRight,Expand,LockKeyhole,Minus,Package,Plus,Search,ShoppingBag,Trash2,X} from 'lucide-react';
 import type {GuestProduct} from '@/lib/guestCatalog';
@@ -69,7 +69,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const guestMode=!demo&&process.env.NEXT_PUBLIC_GUEST_PENDING_V158==='1';
   const [guestForm,checkout]=useState(false);
   const [guestOrder,markGuest]=useState(false);
-  const [stage,setStage]=useState<string>();
+  const [stage,setStage]=useState<Progress>();
   const recovery=key+'.guest';
   const [legacy,products]=useState<GuestProduct[]>([]);
   const [legacyLoad,status]=useState<'loading'|'loaded'|'failed'>('loading');
@@ -105,7 +105,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
       if(previous&&(!saved||saved.cartId===previous)&&/^[0-9a-f]{32}$/.test(previous)){
         open(true);wait(true);locked.current=true;
         void pendingRequest({source:'web',cartId:previous,items:[],action:'guestStatus'}).then(d=>{
-          if(Number.isSafeInteger(d.orderId)&&d.orderId>0)guestDone(d.orderId,d.stage);
+          if(Number.isSafeInteger(d.orderId)&&d.orderId>0)guestDone(d.orderId,d);
           else sessionStorage.removeItem(recovery);
         }).catch(()=>say('No pudimos verificar el último envío. Consultanos antes de repetir el pedido.'))
           .finally(()=>{wait(false);locked.current=false});
@@ -311,7 +311,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const frozen=busy||!!review||uncertain||recheck||refreshing;
   const priceSummary=review?money(review.totalCents):advanced&&(cannotReview||(issues.length>0&&refreshing))?'A verificar':priced?money(amount):'Al ingresar';
   const count=units.toLocaleString('es-AR')+(units===1?' unidad':' unidades');
-  function guestDone(id:number,next?:string){
+  function guestDone(id:number,next?:Progress){
     setStage(next);
     markGuest(true);done(id);preview(null);setUndo(null);save(fresh());say('');checkout(false);open(true);
   }

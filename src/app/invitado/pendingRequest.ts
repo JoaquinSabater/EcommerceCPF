@@ -7,9 +7,15 @@ export async function pendingRequest(body:Record<string,unknown>){
   if(!r.ok)throw Object.assign(new Error('Solicitud pendiente'),{code:r.status>=500?'NETWORK':r.status===429?'LIMIT':data.code});
   return data;
 }
-export function pendingNotice(stage?:string){
+export type Progress={stage?:string;convertedLines?:number;totalLines?:number};
+export function pendingNotice(progress?:Progress){
+  const {stage,convertedLines:done=0,totalLines:total=0}=progress??{};
+  if(stage==='partial'&&Number.isSafeInteger(done)&&Number.isSafeInteger(total)&&done>0&&total>done&&total<=250){
+    const left=total-done;
+    return `Ya procesamos ${done} de ${total} códigos. ${left===1?'Queda 1 pendiente':'Quedan '+left+' pendientes'}. Podés volver a consultar este pedido sin enviarlo de nuevo.`;
+  }
   if(stage==='processed')return 'Tu pedido ya pasó a definitivo. Consultanos por WhatsApp para seguirlo.';
-  if(stage==='approved')return 'Ventas y Administración aprobaron tus datos y tu pedido. Falta que el equipo lo pase a definitivo.';
-  if(stage==='review')return 'Tu solicitud requiere revisión. Escribinos por WhatsApp con este número antes de hacer otro pedido.';
-  return 'Tu pedido queda bloqueado hasta que lo aprueben Ventas y Administración. El envío se cotiza aparte. Todavía no se reservó mercadería ni se realizó un cobro.';
+  if(stage==='approved')return 'Ventas y Administración aprobaron tus datos. El equipo todavía tiene que procesar el pedido.';
+  if(stage==='partial'||stage==='review')return 'Tu solicitud requiere revisión. Escribinos por WhatsApp con este número antes de hacer otro pedido.';
+  return 'Recibimos tu pedido. Queda pendiente hasta que Ventas y Administración aprueben tus datos. El envío se cotiza aparte. Todavía no se reservó mercadería ni se realizó un cobro.';
 }

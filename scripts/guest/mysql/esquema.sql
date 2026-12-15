@@ -24,7 +24,11 @@ CREATE TABLE promociones (
 ) ENGINE=InnoDB;
 
 CREATE TABLE vendedores (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB;
-CREATE TABLE pedidos (id INT NOT NULL PRIMARY KEY,cliente_id INT NOT NULL,remito_id INT) ENGINE=InnoDB;
+-- El ERP aporta esta estructura. El instalador de la tienda sólo la consulta.
+CREATE TABLE pedidos (
+  id INT NOT NULL PRIMARY KEY,cliente_id INT NOT NULL,remito_id INT,
+  vendedor_id INT NOT NULL DEFAULT 1,armador_id INT,controlador_id INT,consolidado_id INT,fecha_creacion DATETIME
+) ENGINE=InnoDB;
 CREATE TABLE remitos (
   id INT NOT NULL PRIMARY KEY,
   pedido_id INT,
@@ -109,6 +113,8 @@ CREATE TABLE ensayo_admisibles (sku VARCHAR(30) NOT NULL PRIMARY KEY) ENGINE=Inn
 CREATE TABLE pedido_preliminar_detalle (
   id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
   pedido_preliminar_id BIGINT NOT NULL,
+  pedido_id BIGINT NULL,
+  INDEX (pedido_preliminar_id,pedido_id),
   articulo_codigo_interno VARCHAR(30) NOT NULL,
   cantidad_solicitada INT NOT NULL,
   precio_unitario DECIMAL(12,4) NOT NULL,
@@ -127,7 +133,7 @@ INSERT INTO clientes (id,habilitado,razon_social,vendedor_id) VALUES
 (37,1,'Prueba inicial',1),(38,1,'Prueba habitual',1),(39,0,'Prueba suspendida',1),(40,1,'Administrador',1);
 INSERT INTO clientes_auth(cliente_id) VALUES (37),(38);
 INSERT INTO vendedores VALUES (1),(2);
-INSERT INTO pedidos VALUES (801,38,701);
+INSERT INTO pedidos (id,cliente_id,remito_id) VALUES (801,38,701);
 INSERT INTO remitos VALUES (701,801,38,'normal','entregado');
 INSERT INTO marcas VALUES (1,'Marca Uno'),(2,'Marca Dos');
 INSERT INTO categorias_principales VALUES (1,'Accesorios'),(2,'Repuestos'),(3,'Otros');

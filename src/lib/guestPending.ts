@@ -1,4 +1,4 @@
-// 1.5.8 · Sólo en el entorno aislado. La tienda recibe una solicitud.
+// 1.5.9 · Sólo en el entorno aislado. La tienda recibe una solicitud.
 // Las decisiones de Ventas y Administración quedan fuera de la API de compra.
 import type {PoolConnection,ResultSetHeader,RowDataPacket} from 'mysql2/promise';
 import {activeList,guestRows,isGuestSku,project,requireGuestLab} from './guestCatalog';
@@ -15,13 +15,13 @@ async function insert(cx:CX,q:string,args:unknown[]){
   check(r.affectedRows===1,'CHECK',409);return r.insertId;
 }
 export function requirePending(){
-  check(process.env.GUEST_PENDING_V158==='1'&&process.env.GUEST_CART_CHECKOUT==='1'&&
+  check(process.env.GUEST_DETAIL_V159==='1'&&process.env.GUEST_PENDING_V158==='1'&&process.env.GUEST_CART_CHECKOUT==='1'&&
     process.env.GUEST_SHOW_PRICES==='1'&&process.env.GUEST_FIRST_MIN_CENTS==='20000'&&
     process.env.GUEST_ARM_TECHNICAL_V157==='1','OFF',404);
 }
 async function barrier(cx:CX){
   await requireGuestLab(cx);
-  const result=await rows(cx,'SELECT completa FROM arm_barrera');
+  const result=await rows(cx,'SELECT completa FROM arm_barrera WHERE version=159');
   check(result.length===1&&result[0].completa===1,'CHECK',409);
   const seller=await verifiedArmSeller(cx);
   check(valid(seller),'ACCOUNT',403);return seller;
@@ -98,8 +98,8 @@ async function register(cx:CX,v:Visitor,p:GuestProfile,seller:number,hash:string
   const [changed]=await cx.execute<ResultSetHeader>('UPDATE arm_oportunidades SET solicitada=1,cliente_id=?,pedido_id=?,alta_ref=? '+
     'WHERE prospecto_id=? AND titular=? AND cliente_id IS NULL AND pedido_id IS NULL',[customer,order,ref,prospect,v.subject]);
   check(changed.affectedRows===1,'CHECK',409);
-  await insert(cx,'INSERT INTO arm_cierres (pedido_id,cliente_id,prospecto_id,vendedor_tecnico_id,captador,canal,origen,origen_ref,alta_ref) '+
-    'SELECT pedido_id,cliente_id,prospecto_id,?,captador,canal,origen,origen_ref,alta_ref FROM arm_oportunidades WHERE prospecto_id=?',[seller,prospect]);
+  await insert(cx,'INSERT INTO arm_cierres (pedido_id,cliente_id,prospecto_id,vendedor_tecnico_id,por_detalle,captador,canal,origen,origen_ref,alta_ref) '+
+    'SELECT pedido_id,cliente_id,prospecto_id,?,1,captador,canal,origen,origen_ref,alta_ref FROM arm_oportunidades WHERE prospecto_id=?',[seller,prospect]);
   await insert(cx,'INSERT INTO arm_solicitudes (pedido_id,cliente_id,prospecto_id,vendedor_id,revision,huella,ficha,intento,titular,canal,total_centavos) '+
     'VALUES(?,?,?,?,?,?,?,?,?,?,?)',[order,customer,prospect,seller,v.draft?.state.version??1,hash,JSON.stringify(p),v.attempt,v.subject,
     v.draft?'whatsapp':'web',q.totalCents]);
@@ -107,19 +107,35 @@ async function register(cx:CX,v:Visitor,p:GuestProfile,seller:number,hash:string
   check(guard.length===1&&guard[0].estado==='pendiente','CHECK',409);
   await insert(cx,'INSERT INTO carrito_invitado_acuses(cart_id,cliente_id,huella,pedido_id) VALUES(UNHEX(?),?,UNHEX(?),?)',
     [v.attempt,customer,hash,order]);
-  return {orderId:order,pending:true,stage:'pending'};
+  return {orderId:order,pending:true,stage:'pending',convertedLines:0,totalLines:q.lines.length};
 }
 
-// El acuse no contiene la ficha, los dictámenes individuales ni datos del personal.
+// Una consulta por preliminar. Sólo se cuentan renglones asociados a un definitivo
+// del mismo cliente y vendedor. Al comprador nunca se le entregan los IDs internos.
 export async function guestStage(cx:CX,order:number,attempt:string){
-  const [current]=await rows(cx,
-    'SELECT p.estado,d.id FROM arm_pendientes p JOIN arm_solicitudes s ON s.pedido_id=p.pedido_id '+
-    'LEFT JOIN pedidos d ON d.pedido_preliminar_id=p.pedido_id AND d.cliente_id=p.cliente_id AND d.vendedor_id=s.vendedor_id '+
-    'WHERE p.pedido_id=? AND s.intento=?',[order,attempt]);
-  check(current,'CHECK',409);
-  if(current.id!==null)return 'processed';
-  if(current.estado==='aprobado')return 'approved';
-  return current.estado==='pendiente'?'pending':'review';
+  requirePending();
+  const result=await rows(cx,`SELECT p.estado, COUNT(l.id) AS total,
+      COUNT(DISTINCT l.articulo_codigo_interno) AS codigos,
+      SUM(CASE WHEN COALESCE(l.pedido_id,0)<>0 THEN 1 ELSE 0 END) AS vinculadas,
+      COUNT(d.id) AS procesadas,
+      SUM(ROUND(l.precio_unitario*100)*l.cantidad_solicitada) AS importe,
+      s.total_centavos
+    FROM arm_solicitudes s
+    JOIN arm_pendientes p ON p.pedido_id=s.pedido_id AND p.cliente_id=s.cliente_id
+    JOIN pedido_preliminar_detalle l ON l.pedido_preliminar_id=s.pedido_id
+    LEFT JOIN pedidos d ON l.pedido_id>0 AND d.id=l.pedido_id
+        AND d.cliente_id=s.cliente_id AND d.vendedor_id=s.vendedor_id
+    WHERE s.pedido_id=? AND s.intento=?
+    GROUP BY s.pedido_id,p.estado,s.total_centavos`,[order,attempt]);
+  check(result.length===1,'CHECK',409);
+  const row=result[0],totalLines=Number(row.total),convertedLines=Number(row.procesadas);
+  if(!valid(totalLines)||totalLines>250||Number(row.codigos)!==totalLines||
+    Number(row.importe)!==Number(row.total_centavos)||Number(row.vinculadas)!==convertedLines)
+    return {stage:'review'};
+  const stage=convertedLines===totalLines?'processed'
+    :convertedLines>0?(row.estado==='aprobado'?'partial':'review')
+    :row.estado==='aprobado'?'approved':row.estado==='pendiente'?'pending':'review';
+  return {stage,totalLines,convertedLines};
 }
 
 export async function pendingCheckout(cx:CX,key:string,v:Visitor,body:Payload){
@@ -142,7 +158,7 @@ export async function pendingCheckout(cx:CX,key:string,v:Visitor,body:Payload){
     check(previous.length===1&&saved.titular===subject,'CHECK',409);
     if(action==='guestConfirm')check(same(body.proof,saved.huella)&&body.accepted===true,'USED',409);
     const orderId=Number(saved.pedido_id);
-    return {orderId,pending:true,recovered:true,stage:await guestStage(cx,orderId,attempt)};
+    return {orderId,pending:true,recovered:true,...await guestStage(cx,orderId,attempt)};
   }
   check(!draft?.state.pendingId,'CHECK',409);
   if(action==='guestStatus')return {orderId:null};

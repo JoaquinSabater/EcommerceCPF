@@ -127,36 +127,13 @@ async function run({page,origin,pool}){
   await checkId();
   await privacy();
   await capture('10-web-recibo');
-  // Mismo pedido de veinte códigos. La tienda nunca obtiene credenciales de aprobación.
-  const {validar,ver}=require('./validar.cjs');
-  const [data]=await query('SELECT cliente_id,revision,huella FROM arm_solicitudes WHERE pedido_id=?',[id]);
-  const documento={pedido_id:id,revision:data.revision,huella:data.huella};
-  const validarComo=async(usuario_id,rol)=>{
-    const cx=await pool.getConnection();
-    try{
-      const actor={usuario_id,rol,...documento};
-      const vista=await ver(cx,actor);
-      assert.equal(vista.lineas.length,20);
-      return await validar(cx,{...actor,decision:'aprobar',referencia:randomBytes(16).toString('hex'),vence:Date.now()+600000});
-    }finally{cx.release()}
-  };
-  await query("INSERT INTO arm_validadores(usuario_id,rol,activo) VALUES(8,'ventas',1),(9,'administracion',1)");
-  const enable=()=>query('UPDATE clientes SET habilitado=1 WHERE id=?',[data.cliente_id]);
-  const convert=()=>query('INSERT INTO pedidos(id,cliente_id,vendedor_id,pedido_preliminar_id) VALUES(992,?,901,?)',[data.cliente_id,id]);
-  await assert.rejects(enable(),{code:'ER_SIGNAL_EXCEPTION'});
-  assert.equal((await validarComo(8,'ventas')).estado,'pendiente');
-  await assert.rejects(enable(),{code:'ER_SIGNAL_EXCEPTION'});
-  await assert.rejects(convert(),{code:'ER_SIGNAL_EXCEPTION'});
-  assert.equal((await validarComo(9,'administracion')).estado,'aprobado');
-  assert.equal((await query('SELECT id FROM pedidos WHERE cliente_id=?',[data.cliente_id])).length,0);
-  await page.reload();await open();await page.getByText(/aprobaron tus datos/).waitFor();
-  await capture('11-web-aprobado');
-  await enable();await convert();
-  const [link]=await query('SELECT definitivo_id FROM arm_pedidos_definitivos WHERE pedido_id=?',[id]);
-  assert.equal(link.definitivo_id,992);
-  await page.reload();await open();await page.getByText(/ya pasó a definitivo/).waitFor();
-  await checkId();await privacy();
-  console.log('PASS · Web. Sin las dos áreas no hay alta ni conversión. Dos aprobaciones conservan el preliminar. Conversión expresa, estado consultable y origen enlazado.');
+  const {probarParciales,recargarEstado}=require('./simular-erp.cjs');
+  await probarParciales(pool,id,'web',async estado=>{
+    await recargarEstado(page,'guestStatus',id,estado,open);
+    await checkId();
+    await privacy();
+    await capture({aprobado:'11-web-aprobado',parcial:'12-web-parcial',completo:'13-web-completo'}[estado]);
+  });
   assert.equal(await count(),before+1);
   assert.equal((await query('SELECT pedido_id FROM carrito_invitado_acuses WHERE pedido_id=?',[id])).length,1);
   console.log('PASS · Web directa móvil. Mínimo, 20 códigos / 83 unidades / USD 205, ficha sin persistencia ni salida externa, alta inhabilitada y acuse único recuperado al recargar.');

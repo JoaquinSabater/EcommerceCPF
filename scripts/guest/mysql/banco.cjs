@@ -86,7 +86,12 @@ async function iniciar(){
       const sentencias=leer(file).replace(/^\s*--[^\n]*/gm,'').split(';').map(x=>x.trim()).filter(Boolean);
       for(const sql of sentencias){
         assert(/^(?:CREATE (?:TABLE|FUNCTION) |INSERT INTO )/i.test(sql),'Solo se crean y pueblan las tablas de ensayo');
-        await pool.query(sql);
+        const sinVendedor=prueba.endsWith('/arm156/pruebas-oportunidad.cjs')||prueba.endsWith('/erp/primera.cjs');
+        const fixture=sinVendedor&&sql.startsWith('CREATE TABLE pedidos (')
+          ?sql.replace('vendedor_id INT NOT NULL DEFAULT 1','vendedor_id INT NULL'):sql;
+        // El ensayo de MySQL usa 0 como renglón pendiente. El de navegador usa NULL.
+        const conCero=prueba.endsWith('/arm158/pruebas.cjs')&&fixture.startsWith('CREATE TABLE pedido_preliminar_detalle (');
+        await pool.query(conCero?fixture.replace('pedido_id BIGINT NULL,','pedido_id BIGINT NULL DEFAULT 0,'):fixture);
       }
     }
     const ensayo=require(prueba);

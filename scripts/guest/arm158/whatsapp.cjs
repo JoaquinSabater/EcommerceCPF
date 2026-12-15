@@ -143,6 +143,13 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   assert.equal(detalle.reduce((a,d)=>a+Number(d.cantidad),0),83);
   assert.equal(detalle.reduce((a,d)=>a+Number(d.cantidad)*Math.round(Number(d.precio)*100),0),20500);
   console.log('PASS · Compra invitada desde WhatsApp. Tras perder la respuesta, consulta y recarga recuperan un único preliminar y acuse. Cliente inhabilitado sin clave, 20 códigos, 83 unidades, USD 205. Pendiente de las dos validaciones.');
+  const {probarParciales,recargarEstado}=require('./simular-erp.cjs');
+  await probarParciales(pool,numero,'whatsapp',async estado=>{
+    await recargarEstado(p,'open',numero,estado);
+    await sinFicha();
+    if(estado!=='aprobado')await capture(p,estado==='parcial'?'14-whatsapp-parcial':'15-whatsapp-completo');
+  });
+  assert.equal(await contar(),previos+1);
   return {orderId:numero,customerId:cliente};
 }
 module.exports={run};

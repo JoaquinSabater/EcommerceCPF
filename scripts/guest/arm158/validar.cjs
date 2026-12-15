@@ -1,5 +1,5 @@
 'use strict';
-// 1.5.8 · Sólo por una conexión dedicada del responsable a una copia de ensayo.
+// 1.5.9 · Sólo por una conexión dedicada del responsable a una copia de ensayo.
 // La revisión, la huella y la referencia se conservan fuera del navegador del comprador.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -21,13 +21,10 @@ async function instalarBloqueo(cx){
   assert.equal(Number(count.n),0,'Se requiere una copia nueva, sin disparadores previos');
   const [[table]]=await cx.query(`SELECT COUNT(*) n FROM information_schema.TABLES
     WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN
-    ('arm_solicitudes','clientes','pedido_preliminar','pedido_preliminar_detalle','pedidos','remitos',
+    ('arm_solicitudes','clientes','pedido_preliminar','pedido_preliminar_detalle','pedidos',
      'carrito_invitado_tecnico','carrito_invitado_publicacion','vendedores','articulos','items','item_detalle','subcategorias')`);
-  assert.equal(Number(table.n),13,'Faltan tablas de ensayo InnoDB');
-  const [keys]=await cx.query(`SELECT INDEX_NAME FROM information_schema.STATISTICS
-    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='pedidos' AND NON_UNIQUE=0
-    GROUP BY INDEX_NAME HAVING COUNT(*)=1 AND MAX(COLUMN_NAME)='pedido_preliminar_id'`);
-  assert(keys.length>0,'Falta el vínculo único del definitivo');
+  assert.equal(Number(table.n),12,'Faltan tablas de ensayo InnoDB');
+  await cx.query('SELECT pedido_preliminar_id,pedido_id FROM pedido_preliminar_detalle LIMIT 0');
   const [[reserved]]=await cx.query(`SELECT COUNT(*) n FROM carrito_invitado_tecnico t JOIN vendedores v ON v.id=t.vendedor_id
     WHERE t.id=1 AND t.activo=1 AND v.excluir_informes=1`);
   assert.equal(Number(reserved.n),1,'Reservar primero el identificador técnico');
@@ -37,17 +34,23 @@ async function instalarBloqueo(cx){
   const parts=ddl.replace(/^\s*(?:--[^\n]*|DELIMITER [^\n]*)$/gm,'').split('$$').map(s=>s.trim()).filter(Boolean);
   for(const sql of parts){
     assert(/^CREATE (?:TRIGGER|PROCEDURE|TABLE|SQL SECURITY INVOKER VIEW) arm(?:158)?_/.test(sql));
-    await cx.query(sql);
+    if(sql.startsWith('CREATE TRIGGER ')){
+      assert(/^CREATE TRIGGER arm158_[a-z_]+ BEFORE (?:INSERT|UPDATE|DELETE) ON (?:arm_validaciones|arm_solicitudes|pedido_preliminar|pedido_preliminar_detalle|clientes) FOR EACH ROW\b/.test(sql),
+        'Disparador fuera del alcance de la prueba de alta y preliminar');
+    }
   }
   const expected=parts.filter(x=>x.startsWith('CREATE TRIGGER ')).map(x=>x.split(' ')[2]).sort();
+  const required=['validacion','ficha','preliminar','detalle'].flatMap(type=>['i','u','d'].map(op=>'arm158_'+type+'_'+op));
+  assert.deepEqual(expected,[...required,'arm158_cliente_u','arm158_cliente_d'].sort());
+  for(const sql of parts)await cx.query(sql);
   const [triggers]=await cx.query('SELECT TRIGGER_NAME nombre FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()');
   assert.deepEqual(triggers.map(x=>x.nombre).sort(),expected);
   // Exponer sólo el resultado de la comprobación. La tienda no necesita privilegios DDL.
-  assert(expected.length>=18&&expected.every(t=>/^arm158_[a-z_]+$/.test(t)));
   const names=expected.map(n=>"'"+n+"'").join(',');
   await cx.query('CREATE SQL SECURITY DEFINER VIEW arm_barrera AS SELECT COUNT(*)='+expected.length+
-    ' AS completa FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('+names+')');
-  const [[guard]]=await cx.query('SELECT completa FROM arm_barrera');
+    ' AS completa,159 AS version FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('+names+')');
+  const [[guard]]=await cx.query('SELECT completa,version FROM arm_barrera');
+  assert.equal(guard.version,159,'Versión de barrera incompatible');
   assert.equal(guard.completa,1,'Control de instalación incompleto');
 }
 function formato(d){

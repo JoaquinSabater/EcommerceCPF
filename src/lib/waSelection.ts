@@ -1,4 +1,4 @@
-// 1.5.8 · Puente de ensayo. Sólo acepta una base local sin red y activación explícita.
+// 1.5.9 · Puente de ensayo. Sólo acepta una base local sin red y activación explícita.
 import {guestStage,pendingCheckout,requirePending} from './guestPending';
 import {armSeller} from './armMode';
 import {createHmac,randomInt} from 'node:crypto';
@@ -46,15 +46,19 @@ async function checkReceiptOwner(cx:PoolConnection,d:Draft,orderId:number){
   // El pase de cartera no altera el vendedor de la operación. Tras el archivo
   // del preliminar exigir su vínculo con el definitivo del mismo cliente.
   const seller=armSeller();
+  // Un acuse puede abarcar varios documentos. Cualquier destino inconsistente
+  // invalida la consulta en vez de ocultarlo o duplicar la fila de cierre.
   const [closures]=await cx.execute<RowDataPacket[]>(`SELECT z.pedido_id FROM arm_cierres z
     LEFT JOIN pedido_preliminar p ON p.id=z.pedido_id
-    LEFT JOIN arm_pedidos_definitivos f ON f.pedido_id=z.pedido_id AND f.cliente_id=z.cliente_id
-    LEFT JOIN arm_fuente_pedidos d ON d.id=f.definitivo_id AND d.cliente_id=z.cliente_id
     WHERE z.pedido_id=? AND z.cliente_id=? AND z.prospecto_id=? AND z.captador='ARM_CAPTACION_DIGITAL'
       AND (z.vendedor_tecnico_id <=> ?)
-      AND (p.id IS NOT NULL OR d.id IS NOT NULL)
+      AND (p.id IS NOT NULL OR EXISTS(SELECT 1 FROM arm_pedidos_definitivos f
+        WHERE f.pedido_id=z.pedido_id AND f.cliente_id=z.cliente_id))
       AND (p.id IS NULL OR (p.cliente_id=z.cliente_id AND (p.vendedor_id <=> z.vendedor_tecnico_id)))
-      AND (f.definitivo_id IS NULL OR (d.id IS NOT NULL AND (d.vendedor_id <=> z.vendedor_tecnico_id))) FOR SHARE`,
+      AND NOT EXISTS (SELECT 1 FROM arm_pedidos_definitivos f
+        LEFT JOIN arm_fuente_pedidos d ON d.id=f.definitivo_id AND d.cliente_id=z.cliente_id
+          AND (d.vendedor_id <=> z.vendedor_tecnico_id)
+        WHERE f.pedido_id=z.pedido_id AND (f.cliente_id<>z.cliente_id OR d.id IS NULL)) FOR SHARE`,
     [orderId,s.accountId,s.arm.prospectId,seller]);
   check(closures.length===1,'CHECK',409);
 }
@@ -248,9 +252,9 @@ async function authenticate(req:NextRequest,b:Payload){
   check(result.ok&&valid(user?.id)&&!user.isAdmin,'LOGIN',401);
   return Number(user.id);
 }
-function view(s:State,orderId?:number,stage?:string){
+function view(s:State,orderId?:number,progress?:Awaited<ReturnType<typeof guestStage>>){
   return reply({revision:s.revision,version:s.version,account:s.accountId!==null,signup:s.signup,items:s.items,orderId,
-    pending:s.pendingId?true:undefined,stage,
+    pending:s.pendingId?true:undefined,...progress,
     digital:s.arm?true:undefined});
 }
 async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){

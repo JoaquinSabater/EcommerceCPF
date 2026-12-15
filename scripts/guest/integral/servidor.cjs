@@ -44,14 +44,16 @@ async function seed(pool,password){
     const statements=read(path.join(root,file)).replace(/^\s*--[^\n]*/gm,'').split(';').map(x=>x.trim()).filter(Boolean);
     for(const sql of statements){
       assert(/^(?:CREATE (?:TABLE|FUNCTION) |INSERT INTO )/i.test(sql));
-      await pool.query(sql);
+      const fixture=arm156&&!arm157&&sql.startsWith('CREATE TABLE pedidos (')
+        ?sql.replace('vendedor_id INT NOT NULL DEFAULT 1','vendedor_id INT NULL'):sql;
+      await pool.query(fixture);
     }
   }
   if(whatsapp){
     process.env.GUEST_ARM_SECRET=randomBytes(32).toString('hex');
     await require('../whatsapp/ensayo.cjs').seed(pool);
   } else await require('../mysql/lista.cjs')(pool);
-  await pool.query('ALTER TABLE clientes ADD cuit_dni VARCHAR(15), ADD nombre VARCHAR(32), ADD apellido VARCHAR(32), ADD email VARCHAR(64), ADD telefono VARCHAR(24)');
+  await pool.query('ALTER TABLE clientes ADD cuit_dni VARCHAR(15), ADD nombre VARCHAR(32), ADD apellido VARCHAR(32), ADD email VARCHAR(160), ADD telefono VARCHAR(24)');
   await pool.query("UPDATE clientes SET cuit_dni=LPAD(id,11,'0'), nombre='Cliente', apellido='Sintético', email='ensayo@local.invalid',telefono='';");
   await pool.query('ALTER TABLE clientes_auth ADD password_hash VARCHAR(100), ADD email_verified TINYINT NOT NULL DEFAULT 1');
   if(process.env.GUEST_PENDING_V158==='1')await require('../arm158/instalar.cjs').banco(pool);

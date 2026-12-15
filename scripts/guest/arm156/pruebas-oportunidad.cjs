@@ -146,7 +146,7 @@ module.exports=async(pool,load)=>{
     'INSERT INTO arm_pases (prospecto_id,revision_pago,revision,referencia,vendedor_id,cupo,aceptado,'+
     'historial_ref,accion_ref,recepcion_conforme) VALUES (501,8,?,?,2,?,?,?,?,?)',[r,ref(),cupo,accepted,ref(),ref(),received]);
   await sql('INSERT INTO pedidos (id,cliente_id) VALUES (810,41)');
-  await sql('INSERT INTO arm_pedidos_definitivos VALUES(810,501,41,?)',[orderId]);
+  await sql('INSERT INTO arm_referencias_erp VALUES(810,501,41,?)',[orderId]);
   await assert.rejects(payment(1,'conciliado',20500,1,1,1,801),{code:'ER_NO_REFERENCED_ROW_2'});
   let rev=0;
   for(const args of [['comprobante'],['parcial'],['conciliado',19999],['conciliado',20500,0],

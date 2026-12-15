@@ -1,4 +1,4 @@
--- 1.5.8 · Exclusivamente después del alta de ensayo y en la copia aislada.
+-- 1.5.9 · Exclusivamente después del alta de ensayo y en la copia aislada.
 -- El estado es derivado. La tienda carece de permisos de padrón, dictamen y promoción.
 DELIMITER $$
 CREATE TABLE arm_validadores (
@@ -40,21 +40,16 @@ CREATE SQL SECURITY INVOKER VIEW arm_pendientes AS
  LEFT JOIN arm_validadores v ON v.usuario_id=d.usuario_id AND v.rol=d.rol
  GROUP BY s.pedido_id,s.cliente_id,s.revision,s.huella$$
 
--- Se bloquea la misma solicitud para decidir, habilitar y emitir. La vista es informativa.
--- Relectura de la autorización y de los importes en el momento de la escritura.
-CREATE PROCEDURE arm158_control(IN p_pedido BIGINT, IN p_cliente BIGINT, IN p_vendedor BIGINT)
+-- Decidir, habilitar y vincular un renglón se serializan sobre la misma ficha.
+-- El ERP es el único que procesa la operación. La vista de aprobación es informativa.
+CREATE PROCEDURE arm158_autorizar(IN p_pedido BIGINT, IN p_cliente BIGINT, IN p_vendedor BIGINT,
+  OUT total BIGINT, OUT lista MEDIUMTEXT)
  SQL SECURITY INVOKER
 BEGIN
   DECLARE valido BIGINT DEFAULT 0;
-  DECLARE total BIGINT DEFAULT 0;
   DECLARE votos INT DEFAULT 0;
   DECLARE vetos INT DEFAULT 0;
-  DECLARE lineas INT DEFAULT 0;
-  DECLARE codigos INT DEFAULT 0;
-  DECLARE importes DECIMAL(25,4) DEFAULT 0;
-  DECLARE faltas INT DEFAULT 0;
   DECLARE ahora BIGINT;
-  DECLARE lista MEDIUMTEXT;
   SELECT s.pedido_id,s.total_centavos INTO valido,total FROM arm_solicitudes s
     JOIN pedido_preliminar p ON p.id=s.pedido_id AND p.cliente_id=s.cliente_id AND p.vendedor_id=s.vendedor_id
     JOIN carrito_invitado_tecnico t ON t.id=1 AND t.activo=1 AND t.vendedor_id=s.vendedor_id
@@ -76,12 +71,26 @@ BEGIN
     AND (venceEn IS NULL OR venceEn>ahora) AND SHA2(filasJson,256)=shaFilas AND JSON_VALID(filasJson)
     AND JSON_LENGTH(filasJson)=cantidad FOR SHARE;
   IF lista IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Lista pendiente de verificacion'; END IF;
+END$$
+
+-- En la habilitación inicial se controla la solicitud completa. Un saldo de una
+-- conversión parcial no es un nuevo pedido ni debe cumplir otro mínimo de compra.
+CREATE PROCEDURE arm158_control(IN p_pedido BIGINT, IN p_cliente BIGINT, IN p_vendedor BIGINT)
+ SQL SECURITY INVOKER
+BEGIN
+  DECLARE total BIGINT;
+  DECLARE lista MEDIUMTEXT;
+  DECLARE lineas INT DEFAULT 0;
+  DECLARE codigos INT DEFAULT 0;
+  DECLARE importes DECIMAL(25,4) DEFAULT 0;
+  DECLARE faltas INT DEFAULT 0;
+  CALL arm158_autorizar(p_pedido,p_cliente,p_vendedor,total,lista);
   SELECT COUNT(*),COUNT(DISTINCT d.articulo_codigo_interno),SUM(d.cantidad_solicitada*d.precio_unitario*100),
-    SUM(IF(d.cantidad_solicitada>0 AND d.precio_unitario>0 AND d.precio_unitario=a.precio_venta
+    SUM(IF(COALESCE(d.pedido_id,0)<>0,0,IF(d.cantidad_solicitada>0 AND d.precio_unitario>0 AND d.precio_unitario=a.precio_venta
       AND d.precio_unitario*100=l.centavos AND l.minimo=IF(i.de_a_10=1,10,1)
       AND MOD(d.cantidad_solicitada,l.minimo)=0 AND i.disponible=1 AND a.es_pesificado=0
       AND a.ubicacion<>'SIN STOCK' AND s.categoria_principal_id=1 AND COALESCE(f.contenido_especial,0)=0
-      AND calcular_stock_fisico(a.codigo_interno)-calcular_stock_comprometido(a.codigo_interno)>=d.cantidad_solicitada,0,1))
+      AND calcular_stock_fisico(a.codigo_interno)-calcular_stock_comprometido(a.codigo_interno)>=d.cantidad_solicitada,0,1)))
     INTO lineas,codigos,importes,faltas
     FROM pedido_preliminar_detalle d
     LEFT JOIN articulos a ON a.codigo_interno=d.articulo_codigo_interno
@@ -109,7 +118,7 @@ BEGIN
     JOIN arm_validadores v ON v.usuario_id=NEW.usuario_id AND v.rol=NEW.rol AND v.activo=1
     WHERE s.pedido_id=NEW.pedido_id AND s.revision=NEW.revision AND s.huella=NEW.huella FOR UPDATE;
   IF ok=0 OR (NEW.decision='aprobar' AND NEW.vence<=UNIX_TIMESTAMP(SYSDATE(3))*1000)
-    OR EXISTS(SELECT 1 FROM pedidos WHERE pedido_preliminar_id=NEW.pedido_id FOR SHARE) THEN
+    OR EXISTS(SELECT 1 FROM pedido_preliminar_detalle WHERE pedido_preliminar_id=NEW.pedido_id AND COALESCE(pedido_id,0)<>0 FOR SHARE) THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Dictamen incompatible, vencido o posterior a la emision';
   END IF;
   SET NEW.registro=CURRENT_TIMESTAMP(3);
@@ -132,7 +141,10 @@ BEGIN
       AND c.cuit_dni=JSON_UNQUOTE(JSON_EXTRACT(NEW.ficha,'$.cuit')) AND c.email=JSON_UNQUOTE(JSON_EXTRACT(NEW.ficha,'$.email'))
       AND c.telefono=JSON_UNQUOTE(JSON_EXTRACT(NEW.ficha,'$.phone'))
       AND NOT EXISTS(SELECT 1 FROM pedidos WHERE cliente_id=c.id) FOR SHARE;
-  IF ok=0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Cliente o preliminar incompatible con la ficha'; END IF;
+  IF ok=0 OR NOT EXISTS(SELECT 1 FROM pedido_preliminar_detalle WHERE pedido_preliminar_id=NEW.pedido_id FOR SHARE)
+    OR EXISTS(SELECT 1 FROM pedido_preliminar_detalle WHERE pedido_preliminar_id=NEW.pedido_id AND COALESCE(pedido_id,0)<>0 FOR SHARE) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Cliente o preliminar incompatible con la ficha';
+  END IF;
 END$$
 CREATE TRIGGER arm158_ficha_u BEFORE UPDATE ON arm_solicitudes FOR EACH ROW
   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Ficha y pedido congelados'$$
@@ -160,14 +172,58 @@ BEGIN
 END$$
 CREATE TRIGGER arm158_detalle_i BEFORE INSERT ON pedido_preliminar_detalle FOR EACH ROW
 BEGIN
-  IF EXISTS(SELECT 1 FROM arm_solicitudes WHERE pedido_id=NEW.pedido_preliminar_id FOR SHARE) THEN
+  IF EXISTS(SELECT 1 FROM arm_solicitudes WHERE pedido_id=NEW.pedido_preliminar_id FOR SHARE)
+    OR (COALESCE(NEW.pedido_id,0)<>0 AND EXISTS(
+       SELECT 1 FROM pedido_preliminar p JOIN carrito_invitado_tecnico t ON t.vendedor_id=p.vendedor_id
+       WHERE p.id=NEW.pedido_preliminar_id FOR SHARE)) THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Detalle protegido';
   END IF;
 END$$
 CREATE TRIGGER arm158_detalle_u BEFORE UPDATE ON pedido_preliminar_detalle FOR EACH ROW
 BEGIN
-  IF EXISTS(SELECT 1 FROM arm_solicitudes WHERE pedido_id IN (OLD.pedido_preliminar_id,NEW.pedido_preliminar_id) FOR SHARE) THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Detalle protegido';
+  DECLARE cliente BIGINT DEFAULT NULL;
+  DECLARE vendedor BIGINT;
+  DECLARE total BIGINT;
+  DECLARE lista MEDIUMTEXT;
+  DECLARE validas INT DEFAULT 0;
+  SELECT cliente_id,vendedor_id INTO cliente,vendedor FROM arm_solicitudes
+    WHERE pedido_id=OLD.pedido_preliminar_id FOR UPDATE;
+  IF cliente IS NULL THEN
+    IF NOT (OLD.pedido_preliminar_id <=> NEW.pedido_preliminar_id)
+      AND EXISTS(SELECT 1 FROM arm_solicitudes WHERE pedido_id=NEW.pedido_preliminar_id FOR SHARE) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='El preliminar no admite renglones adicionales';
+    END IF;
+  ELSE
+    -- La única transición admisible es el enlace nativo vacío -> ID del ERP.
+    IF COALESCE(OLD.pedido_id,0)<>0 OR COALESCE(NEW.pedido_id,0)<=0 OR NOT (
+      OLD.id <=> NEW.id AND OLD.pedido_preliminar_id <=> NEW.pedido_preliminar_id
+      AND BINARY OLD.articulo_codigo_interno <=> BINARY NEW.articulo_codigo_interno
+      AND OLD.cantidad_solicitada <=> NEW.cantidad_solicitada AND OLD.precio_unitario <=> NEW.precio_unitario) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Detalle protegido';
+    END IF;
+    CALL arm158_autorizar(OLD.pedido_preliminar_id,cliente,vendedor,total,lista);
+    IF NOT EXISTS(SELECT 1 FROM pedidos p JOIN clientes c ON c.id=p.cliente_id
+        WHERE p.id=NEW.pedido_id AND p.cliente_id=cliente AND c.habilitado=1
+          AND p.vendedor_id=vendedor AND c.vendedor_id=vendedor FOR SHARE) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Revisar cliente habilitado, vendedor y destino del renglón';
+    END IF;
+    -- Revalidar sólo el renglón actual. Otros artículos pueden estar agotados
+    -- o haber sido procesados por el ERP en un pedido definitivo anterior.
+    SELECT COUNT(*) INTO validas FROM articulos a
+      JOIN items i ON i.id=a.item_id
+      JOIN subcategorias s ON s.id=i.subcategoria_id
+      LEFT JOIN item_detalle f ON f.item_id=a.item_id
+      JOIN JSON_TABLE(lista,'$[*]' COLUMNS (sku VARCHAR(30) PATH '$.sku',
+        centavos INT PATH '$.centavos',minimo INT PATH '$.minimo')) l
+        ON BINARY l.sku=BINARY a.codigo_interno
+      WHERE a.codigo_interno=OLD.articulo_codigo_interno AND BINARY a.codigo_interno=BINARY OLD.articulo_codigo_interno
+        AND OLD.cantidad_solicitada>0 AND OLD.precio_unitario>0 AND OLD.precio_unitario=a.precio_venta
+        AND OLD.precio_unitario*100=l.centavos AND l.minimo=IF(i.de_a_10=1,10,1)
+        AND MOD(OLD.cantidad_solicitada,l.minimo)=0 AND i.disponible=1 AND a.es_pesificado=0
+        AND a.ubicacion<>'SIN STOCK' AND s.categoria_principal_id=1 AND COALESCE(f.contenido_especial,0)=0
+        AND calcular_stock_fisico(a.codigo_interno)-calcular_stock_comprometido(a.codigo_interno)>=OLD.cantidad_solicitada
+      FOR SHARE OF a,i,s,f;
+    IF validas<>1 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Revisar precio, lote o stock del renglón'; END IF;
   END IF;
 END$$
 CREATE TRIGGER arm158_detalle_d BEFORE DELETE ON pedido_preliminar_detalle FOR EACH ROW
@@ -180,15 +236,19 @@ END$$
 CREATE TRIGGER arm158_cliente_u BEFORE UPDATE ON clientes FOR EACH ROW
 BEGIN
   DECLARE origen BIGINT DEFAULT NULL;
-  SELECT pedido_id INTO origen FROM arm_solicitudes WHERE cliente_id=OLD.id FOR UPDATE;
-  IF origen IS NOT NULL AND NOT EXISTS(SELECT 1 FROM pedidos WHERE pedido_preliminar_id=origen AND cliente_id=OLD.id FOR SHARE) THEN
+  DECLARE vendedor_origen BIGINT;
+  SELECT pedido_id,vendedor_id INTO origen,vendedor_origen FROM arm_solicitudes WHERE cliente_id=OLD.id FOR UPDATE;
+  IF origen IS NOT NULL AND EXISTS(
+    SELECT 1 FROM pedido_preliminar_detalle d LEFT JOIN pedidos p ON p.id=d.pedido_id
+      AND p.cliente_id=OLD.id AND p.vendedor_id=vendedor_origen
+    WHERE d.pedido_preliminar_id=origen AND (COALESCE(d.pedido_id,0)<=0 OR p.id IS NULL) FOR SHARE) THEN
     IF NOT (NEW.id <=> OLD.id AND NEW.prospecto_id <=> OLD.prospecto_id AND NEW.vendedor_id <=> OLD.vendedor_id
       AND BINARY NEW.razon_social <=> BINARY OLD.razon_social AND BINARY NEW.cuit_dni <=> BINARY OLD.cuit_dni
       AND BINARY NEW.email <=> BINARY OLD.email AND BINARY NEW.telefono <=> BINARY OLD.telefono)
       OR NEW.habilitado IS NULL OR NEW.habilitado NOT IN(0,1) THEN
       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Cliente pendiente protegido';
     END IF;
-    IF NEW.habilitado=1 THEN CALL arm158_control(origen,OLD.id,OLD.vendedor_id); END IF;
+    IF NEW.habilitado=1 AND OLD.habilitado<>1 THEN CALL arm158_control(origen,OLD.id,OLD.vendedor_id); END IF;
   END IF;
 END$$
 CREATE TRIGGER arm158_cliente_d BEFORE DELETE ON clientes FOR EACH ROW
@@ -198,66 +258,6 @@ BEGIN
   END IF;
 END$$
 
--- Para este canal no se admite un definitivo sin el origen exacto. Tras el pase
--- a cartera, los siguientes pedidos del vendedor humano mantienen su circuito.
-CREATE TRIGGER arm158_pedido_i BEFORE INSERT ON pedidos FOR EACH ROW
-BEGIN
-  DECLARE origen BIGINT DEFAULT NULL;
-  SELECT s.pedido_id INTO origen FROM arm_solicitudes s JOIN clientes c ON c.id=s.cliente_id
-    WHERE s.cliente_id=NEW.cliente_id AND c.vendedor_id=s.vendedor_id FOR UPDATE;
-  IF origen IS NOT NULL OR EXISTS(SELECT 1 FROM arm_solicitudes WHERE pedido_id=NEW.pedido_preliminar_id FOR SHARE)
-    OR EXISTS(SELECT 1 FROM carrito_invitado_tecnico WHERE vendedor_id=NEW.vendedor_id FOR SHARE) THEN
-    IF origen IS NULL OR NOT (origen <=> NEW.pedido_preliminar_id) OR NEW.remito_id IS NOT NULL OR
-       NOT EXISTS(SELECT 1 FROM clientes WHERE id=NEW.cliente_id AND habilitado=1 AND vendedor_id=NEW.vendedor_id FOR SHARE) THEN
-      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Definitivo sin origen o sin alta';
-    END IF;
-    CALL arm158_control(origen,NEW.cliente_id,NEW.vendedor_id);
-  END IF;
-END$$
-CREATE TRIGGER arm158_pedido_u BEFORE UPDATE ON pedidos FOR EACH ROW
-BEGIN
-  IF EXISTS(SELECT 1 FROM arm_solicitudes WHERE pedido_id IN (OLD.pedido_preliminar_id,NEW.pedido_preliminar_id)
-    OR cliente_id IN (OLD.cliente_id,NEW.cliente_id) FOR SHARE)
-    OR EXISTS(SELECT 1 FROM carrito_invitado_tecnico WHERE vendedor_id IN (OLD.vendedor_id,NEW.vendedor_id) FOR SHARE) THEN
-    IF NOT (OLD.id <=> NEW.id AND OLD.cliente_id <=> NEW.cliente_id AND OLD.vendedor_id <=> NEW.vendedor_id
-      AND OLD.pedido_preliminar_id <=> NEW.pedido_preliminar_id) OR (NEW.remito_id IS NOT NULL AND
-      NOT EXISTS(SELECT 1 FROM remitos WHERE id=NEW.remito_id AND cliente_id=NEW.cliente_id AND pedido_id=NEW.id FOR SHARE)) THEN
-      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='No se puede reasignar el origen del pedido';
-    END IF;
-  END IF;
-END$$
-CREATE TRIGGER arm158_pedido_d BEFORE DELETE ON pedidos FOR EACH ROW
-BEGIN
-  IF EXISTS(SELECT 1 FROM arm_solicitudes WHERE pedido_id=OLD.pedido_preliminar_id FOR SHARE) THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Conservar el definitivo de la solicitud';
-  END IF;
-END$$
--- La conversión la inicia un operador de la réplica. La relación de origen queda
--- en la misma transacción. Las recompras sin ese origen conservan su circuito.
-CREATE TRIGGER arm158_pedido_a AFTER INSERT ON pedidos FOR EACH ROW
-BEGIN
-  IF NEW.pedido_preliminar_id IS NOT NULL THEN
-    INSERT INTO arm_pedidos_definitivos(definitivo_id,prospecto_id,cliente_id,pedido_id)
-      SELECT NEW.id,prospecto_id,cliente_id,pedido_id FROM arm_solicitudes
-      WHERE pedido_id=NEW.pedido_preliminar_id AND cliente_id=NEW.cliente_id AND vendedor_id=NEW.vendedor_id;
-  END IF;
-END$$
-CREATE TRIGGER arm158_remito_i BEFORE INSERT ON remitos FOR EACH ROW
-BEGIN
-  IF EXISTS(SELECT 1 FROM arm_solicitudes WHERE cliente_id=NEW.cliente_id FOR SHARE)
-    OR EXISTS(SELECT 1 FROM pedidos p JOIN arm_solicitudes s ON s.pedido_id=p.pedido_preliminar_id WHERE p.id=NEW.pedido_id FOR SHARE) THEN
-    IF NOT EXISTS(SELECT 1 FROM pedidos WHERE id=NEW.pedido_id AND cliente_id=NEW.cliente_id FOR SHARE) THEN
-      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Remito sin definitivo del cliente';
-    END IF;
-  END IF;
-END$$
-CREATE TRIGGER arm158_remito_u BEFORE UPDATE ON remitos FOR EACH ROW
-BEGIN
-  IF NOT (NEW.id <=> OLD.id AND NEW.pedido_id <=> OLD.pedido_id AND NEW.cliente_id <=> OLD.cliente_id)
-    AND (EXISTS(SELECT 1 FROM arm_solicitudes WHERE cliente_id IN (OLD.cliente_id,NEW.cliente_id) FOR SHARE)
-      OR EXISTS(SELECT 1 FROM pedidos p JOIN arm_solicitudes s ON s.pedido_id=p.pedido_preliminar_id
-        WHERE p.id IN (OLD.pedido_id,NEW.pedido_id) FOR SHARE)) THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='No se puede reasignar un remito';
-  END IF;
-END$$
+-- Sin disparadores sobre documentos definitivos. El ERP debe revertir toda su
+-- transacción si un enlace es rechazado. Una conversión es independiente del cobro.
 DELIMITER ;

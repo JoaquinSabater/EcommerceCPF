@@ -20,7 +20,6 @@ module.exports=async(pool,load)=>{
   Object.assign(process.env,{GUEST_ARM_V156:'1',GUEST_ARM_TECHNICAL_V157:'1',GUEST_ARM_SELLER_ID_V157:'901'});
   await pool.query('ALTER TABLE clientes ADD prospecto_id BIGINT NULL');
   await pool.query('ALTER TABLE vendedores ADD nombre VARCHAR(80), ADD excluir_informes TINYINT DEFAULT 0');
-  await pool.query('ALTER TABLE pedidos ADD vendedor_id INT NOT NULL DEFAULT 1, ADD armador_id INT, ADD controlador_id INT, ADD consolidado_id INT, ADD fecha_creacion DATETIME');
   await pool.query('ALTER TABLE pedido_preliminar ADD fecha_creacion DATETIME');
   await pool.query('CREATE TABLE usuarios (id INT PRIMARY KEY,username VARCHAR(32))');
   await pool.query('CREATE TABLE consolidados (id INT PRIMARY KEY,despachado INT)');
@@ -68,7 +67,7 @@ module.exports=async(pool,load)=>{
   };
   await checkLabel(getPedidosPreliminaresByCliente);
   await sql('INSERT INTO pedidos(id,cliente_id,vendedor_id) VALUES(810,41,1)');
-  await sql('INSERT INTO arm_pedidos_definitivos VALUES(810,501,41,?)',[orderId]);
+  await sql('INSERT INTO arm_referencias_erp VALUES(810,501,41,?)',[orderId]);
   const pay=(r,state)=>sql('INSERT INTO arm_primeras_compras (prospecto_id,cliente_id,pedido_id,definitivo_id,revision,referencia,'+
     'estado,mercaderia_centavos_usd,primera,contado,integro) VALUES(501,41,?,810,?,?,?,20500,1,1,1)',[orderId,r,ref(),state]);
   const stage=async(etapa,vendedor_id=null)=>assert.deepEqual(await one('SELECT etapa,vendedor_id FROM arm_bandeja'),{etapa,vendedor_id});

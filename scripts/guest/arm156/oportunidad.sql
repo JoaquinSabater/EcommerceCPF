@@ -1,4 +1,4 @@
--- 1.5.7 · Solo en la réplica efímera. Ninguna escritura sobre tablas del CRM o ERP.
+-- 1.5.9 · Solo en la réplica efímera. Ninguna escritura sobre tablas del CRM o ERP.
 -- La serie identifica el borrador. Ni el teléfono ni el titular identifican un comercio.
 CREATE TABLE arm_oportunidades (
   prospecto_id BIGINT PRIMARY KEY CHECK (prospecto_id>0),
@@ -43,6 +43,7 @@ CREATE TABLE arm_cierres (
   cliente_id BIGINT NOT NULL UNIQUE,
   prospecto_id BIGINT NOT NULL UNIQUE,
   vendedor_tecnico_id BIGINT NULL CHECK (vendedor_tecnico_id IS NULL OR vendedor_tecnico_id>0),
+  por_detalle TINYINT NOT NULL DEFAULT 0 CHECK (por_detalle IN (0,1)),
   captador ENUM('ARM_CAPTACION_DIGITAL') NOT NULL,
   canal ENUM('whatsapp','web') NOT NULL,
   origen ENUM('web','campana','referido','organico','otro') NOT NULL,
@@ -59,13 +60,13 @@ CREATE TABLE arm_receptores (
   habilitado TINYINT NOT NULL CHECK (habilitado IN (0,1))
 ) ENGINE=InnoDB;
 
--- Historial aportado por los responsables de la réplica, separado de la ruta del chatbot.
--- pedido_id es el preliminar. El pedido definitivo necesita su propia referencia en el ERP.
-CREATE TABLE arm_pedidos_definitivos (
+-- Sólo para la evidencia verificada por el responsable de conciliación y el flujo anterior.
+-- El carrito no carga documentos ni convierte una línea en un pago.
+CREATE TABLE arm_referencias_erp (
   definitivo_id BIGINT PRIMARY KEY CHECK (definitivo_id>0),
-  prospecto_id BIGINT NOT NULL UNIQUE,
-  cliente_id BIGINT NOT NULL UNIQUE,
-  pedido_id BIGINT NOT NULL UNIQUE,
+  prospecto_id BIGINT NOT NULL,
+  cliente_id BIGINT NOT NULL,
+  pedido_id BIGINT NOT NULL,
   UNIQUE (prospecto_id,cliente_id,pedido_id,definitivo_id),
   FOREIGN KEY (prospecto_id,cliente_id,pedido_id)
     REFERENCES arm_oportunidades (prospecto_id,cliente_id,pedido_id)
@@ -87,7 +88,7 @@ CREATE TABLE arm_primeras_compras (
   PRIMARY KEY (prospecto_id,revision),
   CHECK (CHAR_LENGTH(TRIM(referencia))=32),
   FOREIGN KEY (prospecto_id,cliente_id,pedido_id,definitivo_id)
-    REFERENCES arm_pedidos_definitivos (prospecto_id,cliente_id,pedido_id,definitivo_id)
+    REFERENCES arm_referencias_erp (prospecto_id,cliente_id,pedido_id,definitivo_id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE arm_pases (
@@ -112,6 +113,32 @@ CREATE TABLE arm_pases (
 CREATE SQL SECURITY INVOKER VIEW arm_fuente_pedidos AS
  SELECT id,cliente_id,CAST(NULL AS SIGNED) AS vendedor_id FROM pedidos;
 
+-- Un preliminar de invitado puede originar varios definitivos y cada uno reunir varios
+-- renglones. Para esos cierres sólo vale el vínculo que completa el ERP en el detalle.
+CREATE SQL SECURITY INVOKER VIEW arm_pedidos_definitivos AS
+ SELECT DISTINCT d.id AS definitivo_id,z.prospecto_id,z.cliente_id,z.pedido_id
+ FROM arm_cierres z
+ JOIN pedido_preliminar_detalle l ON l.pedido_preliminar_id=z.pedido_id AND l.pedido_id>0
+ JOIN arm_fuente_pedidos d ON d.id=l.pedido_id AND d.cliente_id=z.cliente_id
+   AND d.vendedor_id <=> z.vendedor_tecnico_id
+ WHERE z.por_detalle=1
+ UNION ALL
+ SELECT f.definitivo_id,f.prospecto_id,f.cliente_id,f.pedido_id
+ FROM arm_referencias_erp f
+ JOIN arm_cierres z ON z.pedido_id=f.pedido_id AND z.cliente_id=f.cliente_id AND z.prospecto_id=f.prospecto_id
+ WHERE z.por_detalle=0;
+
+-- El dictamen de pago anterior refiere a un documento. Nunca extenderlo al resto
+-- de un pedido dividido sin que Administración concilie el conjunto.
+CREATE SQL SECURITY INVOKER VIEW arm_resumen_detalle AS
+ SELECT z.pedido_id,COUNT(l.id) AS lineas,COUNT(d.id) AS convertidas,
+        COUNT(DISTINCT d.id) AS documentos,MIN(d.id) AS primero
+ FROM arm_cierres z
+ JOIN pedido_preliminar_detalle l ON l.pedido_preliminar_id=z.pedido_id
+ LEFT JOIN arm_fuente_pedidos d ON d.id=l.pedido_id AND l.pedido_id>0
+    AND d.cliente_id=z.cliente_id AND d.vendedor_id <=> z.vendedor_tecnico_id
+ WHERE z.por_detalle=1 GROUP BY z.pedido_id;
+
 -- Una nueva revisión de pago anula la validez del pase anterior sin borrar la evidencia.
 CREATE SQL SECURITY INVOKER VIEW arm_estado_comercial AS
  SELECT o.serie,o.prospecto_id,o.comercio,o.canal,o.origen,o.origen_ref,o.captador,
@@ -122,6 +149,8 @@ CREATE SQL SECURITY INVOKER VIEW arm_estado_comercial AS
           WHEN o.pedido_id IS NULL THEN 'habilitada'
           WHEN p.revision IS NULL THEN 'pedido_preliminar'
           WHEN p.estado='revertido' THEN 'reversion'
+          WHEN z.por_detalle=1 AND (r.pedido_id IS NULL OR r.lineas<>r.convertidas
+             OR r.documentos<>1 OR r.primero<>p.definitivo_id) THEN 'pago_en_revision'
           WHEN z.pedido_id IS NULL OR d.id IS NULL OR p.estado<>'conciliado' OR p.primera<>1 OR p.contado<>1
                OR p.integro<>1 OR p.mercaderia_centavos_usd<20000 THEN 'pago_en_revision'
           WHEN a.revision IS NULL THEN 'paga'
@@ -134,6 +163,7 @@ CREATE SQL SECURITY INVOKER VIEW arm_estado_comercial AS
         a.vendedor_id AS receptor,a.recepcion_conforme
  FROM arm_oportunidades o
  LEFT JOIN arm_cierres z ON z.pedido_id=o.pedido_id AND z.cliente_id=o.cliente_id
+ LEFT JOIN arm_resumen_detalle r ON r.pedido_id=o.pedido_id
  LEFT JOIN arm_primeras_compras p ON p.prospecto_id=o.prospecto_id
    AND p.revision=(SELECT MAX(pp.revision) FROM arm_primeras_compras pp WHERE pp.prospecto_id=o.prospecto_id)
  LEFT JOIN arm_fuente_pedidos d ON d.id=p.definitivo_id AND d.cliente_id=o.cliente_id

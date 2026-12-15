@@ -31,7 +31,6 @@ async function seed(pool){
       await pool.query('ALTER TABLE clientes ADD prospecto_id BIGINT NULL');
       await pool.query('ALTER TABLE pedido_preliminar MODIFY cliente_id INT NULL');
       await pool.query('ALTER TABLE vendedores ADD nombre VARCHAR(80), ADD excluir_informes TINYINT DEFAULT 0');
-      await pool.query('ALTER TABLE pedidos ADD vendedor_id INT NOT NULL DEFAULT 1');
       await pool.query("INSERT INTO vendedores(id,nombre,excluir_informes) VALUES(901,'ARM – Captación Digital',1)");
       const registro=await pool.getConnection();
       try{assert.equal(await require('../arm157/registro.cjs').registrarTecnico(registro,901),'registrado')}

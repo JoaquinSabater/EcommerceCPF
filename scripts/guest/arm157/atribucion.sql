@@ -11,7 +11,7 @@ CREATE TABLE arm_clasificaciones (
   ejecucion ENUM('autonoma','operativa','asistida','conflicto') NOT NULL,
   PRIMARY KEY (definitivo_id,revision),
   CHECK (CHAR_LENGTH(TRIM(referencia))=32),
-  FOREIGN KEY (definitivo_id) REFERENCES arm_pedidos_definitivos(definitivo_id)
+  FOREIGN KEY (definitivo_id) REFERENCES arm_referencias_erp(definitivo_id)
 ) ENGINE=InnoDB;
 
 -- El criterio de ensayo separa la ayuda operativa del trabajo comercial.
@@ -40,7 +40,7 @@ CREATE TABLE arm_aplicaciones (
   tipo ENUM('despacho','devolucion','imputacion','flete','percepcion','reversion') NOT NULL,
   centavos_usd BIGINT NOT NULL CHECK (centavos_usd>0),
   CHECK (CHAR_LENGTH(TRIM(referencia))=32 AND CHAR_LENGTH(TRIM(documento))=32),
-  FOREIGN KEY (definitivo_id) REFERENCES arm_pedidos_definitivos(definitivo_id)
+  FOREIGN KEY (definitivo_id) REFERENCES arm_referencias_erp(definitivo_id)
 ) ENGINE=InnoDB;
 
 CREATE SQL SECURITY INVOKER VIEW arm_movimientos_primera AS

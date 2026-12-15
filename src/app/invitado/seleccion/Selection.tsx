@@ -1,6 +1,6 @@
 'use client';
 import GuestCheckout from '../GuestCheckout';
-import {pendingNotice,pendingRequest} from '../pendingRequest';
+import {pendingNotice,pendingRequest,type Progress} from '../pendingRequest';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {ArrowRight,ArrowUp,Check,CircleCheck,LockKeyhole,MessageCircle,Minus,Plus,Save,Trash2} from 'lucide-react';
@@ -37,7 +37,7 @@ export default function Selection(){
   const link=useRef('');
   const [checkout,showCheckout]=useState(false);
   const [pending,setPending]=useState(false);
-  const [stage,setStage]=useState<string>();
+  const [stage,setStage]=useState<Progress>();
   const running=useRef(false);
   const summary=useRef<HTMLElement>(null);
   const [below,setBelow]=useState(false);
@@ -93,7 +93,7 @@ export default function Selection(){
         return;
       }
       if(Number.isSafeInteger(data.orderId)&&data.orderId>0){
-        clear();setPending(data.pending===true);setStage(data.stage);setOrder(data.orderId);return;
+        clear();setPending(data.pending===true);setStage({stage:data.stage,totalLines:data.totalLines,convertedLines:data.convertedLines});setOrder(data.orderId);return;
       }
       if(action==='confirm')throw Error();
       if(action==='review'){

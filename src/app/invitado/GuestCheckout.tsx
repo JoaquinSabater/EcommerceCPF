@@ -3,12 +3,13 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {ArrowLeft,ArrowRight,Check,ClipboardList,MapPin,PencilLine,Store,Truck} from 'lucide-react';
 import {guestInvalidFields,guestLimits,guestProvinces,normalizeGuestProfile,type GuestProfile} from '@/lib/guestRegistration';
+import type {Progress} from './pendingRequest';
 import css from './guestCheckout.module.css';
 
 type Props={
   request:(body:Record<string,unknown>)=>Promise<unknown>;
   onClose:()=>void;
-  onDone:(orderId:number,stage?:string)=>void;
+  onDone:(orderId:number,progress?:Progress)=>void;
 };
 type Field=keyof GuestProfile;
 type Review={
@@ -145,7 +146,7 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
       if(!alive.current)return;
       const orderId=(result as {orderId?:unknown}|null)?.orderId;
       if(positive(orderId)){
-        setProfile(initial);setReview(null);accept(false);onDone(orderId,(result as {stage?:string}).stage);return;
+        setProfile(initial);setReview(null);accept(false);onDone(orderId,result as Progress);return;
       }
       if(action==='guestStatus'&&orderId===null){
         hold(false);edit('No encontramos un pedido registrado. Revisá la selección antes de volver a confirmar.');return;
