@@ -14,6 +14,7 @@ export const config = {
     '/api/invitado/seleccion',
     '/api/invitado/arm',
     '/api/invitado/productos',
+    '/api/invitado/catalogos',
     '/api/invitado/revisar',
     '/api/invitado/confirmar',
   ],

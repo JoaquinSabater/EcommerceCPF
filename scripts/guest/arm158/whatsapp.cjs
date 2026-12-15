@@ -4,11 +4,13 @@ const assert=require('node:assert/strict');
 const {randomBytes}=require('node:crypto');
 const arm=require('../whatsapp/arm/index.cjs');
 const ref=()=>randomBytes(16).toString('hex');
-const prospect=503;
+const {completar,revisar,verificarAlta,stockAntes}=require('./verificar-ficha.cjs');
+const prospect=503,crm=8503;
 const perfil={
   business:'Comercio de prueba móvil',cuit:'30'+'00000002'+'3',contact:'Contacto de ensayo',
   phone:'1100000053',email:'movil@example.invalid',address:'Calle de ensayo 503',
-  city:'Ciudad de muestra',province:'Buenos Aires',zip:'8000'
+  city:'Ciudad de muestra',province:'Buenos Aires',zip:'8000',
+  nombre:'Nombre móvil',apellido:'Apellido móvil',provincia_id:101,localidad_id:502,condicion_iva_id:72
 };
 
 async function run({origin,pool,armPost,create,post,btn,capture}){
@@ -20,11 +22,15 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   const sql=async(q,params=[])=> (await pool.execute(q,params))[0];
   const contar=async()=>Number((await sql('SELECT COUNT(*) n FROM pedido_preliminar'))[0].n);
   const previos=await contar();
+  const disponibles=await stockAntes(pool);
   const ids={series:ref(),subject:ref(),revision:1,
     capture:{prospectId:prospect,commerce:ref(),origin:'campana',originRef:ref()}};
   const command=action=>arm.command(action,ids);
   const {opportunity}=await armPost(command('register'));
   assert.equal(opportunity.stage,'prospecto');
+  await sql('INSERT INTO prospectos(id,cuit,email,telefono,vendedor_id,provincia_id,convertido) VALUES(?,?,?,?,901,101,0)',
+    [crm,perfil.cuit,perfil.email,perfil.phone]);
+  await sql('INSERT INTO arm_mapa_crm(prospecto_id,crm_id) VALUES(?,?)',[prospect,crm]);
   const {url}=await armPost(arm.issue(ids));
   assert.equal(new URL(url).origin,origin);
   const key=new URL(url).hash.slice(1);
@@ -36,7 +42,7 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   const sinFicha=async()=>{
     const limpio=await p.evaluate(f=>{
       const saved=JSON.stringify([sessionStorage,localStorage,document.cookie,location.href]);
-      return ![f.cuit,f.email,f.phone,f.address].some(x=>saved.includes(x));
+      return ![f.cuit,f.email,f.phone,f.address,f.business,f.nombre,f.apellido,f.contact].some(x=>saved.includes(x));
     },perfil);
     assert(limpio,'Los datos del formulario no pueden persistir en el navegador');
   };
@@ -52,10 +58,7 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   await title('Datos para tu pedido').waitFor();
   assert.equal(await p.locator('input[type=password]').count(),0);
   await capture(p,'06-ficha');
-  for(const [name,val] of Object.entries(perfil)){
-    if(name==='province')await field(name).selectOption(val);
-    else await field(name).fill(val);
-  }
+  await completar(p,perfil);
   await button('Revisar pedido').click();
   await p.getByText('Confirmá el domicilio para continuar.',{exact:true}).waitFor();
   await field('addressConfirmed').check();
@@ -65,6 +68,7 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   await field('addressConfirmed').check();
   await button('Revisar pedido').click();
   await title('Revisá tu pedido').waitFor();
+  await revisar(p,perfil);
   await p.getByText('20 códigos · 83 unidades',{exact:true}).waitFor();
   await p.getByText('USD 205,00',{exact:true}).waitFor();
   assert.equal(await p.locator('main li').count(),20);
@@ -72,16 +76,34 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   await field('accepted').check();
   await button('Corregir datos').click();
   await title('Datos para tu pedido').waitFor();
+  const endpoint=origin+'/api/invitado/seleccion';
+  const segunda=p.waitForResponse(r=>r.url()===endpoint&&r.request().postDataJSON().action==='guestReview');
   await button('Revisar pedido').click();
   await title('Revisá tu pedido').waitFor();
+  await revisar(p,perfil);
   assert(!await field('accepted').isChecked());
   assert(await button('Confirmar pedido').isDisabled());
   assert.equal(await contar(),previos);
-  assert.equal((await sql('SELECT id FROM clientes WHERE prospecto_id=?',[prospect])).length,0);
+  assert.equal((await sql('SELECT id FROM clientes WHERE prospecto_id IN (?,?)',[prospect,crm])).length,0);
   await sinFicha();
   console.log('PASS · WhatsApp. Ficha sin clave, domicilio confirmado tras cambiarlo y revisión de 20 códigos sin crear cuenta ni pedido.');
 
-  const endpoint=origin+'/api/invitado/seleccion';
+  const respuesta=await segunda;
+  const solicitud=respuesta.request().postDataJSON();
+  assert.deepEqual(solicitud.profile,perfil);
+  const {proof,expires}=await respuesta.json();
+  const original={...solicitud,action:'guestConfirm',proof,expires,accepted:true};
+  // El prospecto que se consultó durante la revisión debe seguir siendo el mismo al confirmar.
+  for(const [columna,otro,correcto] of [['vendedor_id',1,901],['telefono','1100000999',perfil.phone],['convertido',1,0]]){
+    const cambiar=v=>sql('UPDATE prospectos SET '+columna+'=? WHERE id=?',[v,crm]);
+    await cambiar(otro);
+    try{
+      assert.equal((await post(p,original,403)).code,'ACCOUNT');
+      assert.equal(await contar(),previos);
+      assert.equal((await sql('SELECT id FROM clientes WHERE prospecto_id=?',[crm])).length,0);
+    }finally{await cambiar(correcto)}
+  }
+  console.log('PASS · WhatsApp. Un vendedor distinto, una identidad diferente o un prospecto ya convertido impiden confirmar la revisión.');
   let enviados=0,consultas=0,numero;
   const interceptar=async route=>{
     const body=route.request().postDataJSON();
@@ -116,7 +138,8 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   const recuperado=await post(p,{ref:key,action:'open'});
   assert.equal(recuperado.orderId,numero);
   assert.equal(await contar(),previos+1);
-  const clientes=await sql('SELECT id,habilitado,vendedor_id FROM clientes WHERE prospecto_id=?',[prospect]);
+  await verificarAlta(pool,numero,perfil,'whatsapp',20);
+  const clientes=await sql('SELECT id,habilitado,vendedor_id FROM clientes WHERE prospecto_id=?',[crm]);
   assert.equal(clientes.length,1);
   assert.equal(clientes[0].habilitado,0);
   assert.equal(clientes[0].vendedor_id,901);
@@ -146,10 +169,19 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   const {probarParciales,recargarEstado}=require('./simular-erp.cjs');
   await probarParciales(pool,numero,'whatsapp',async estado=>{
     await recargarEstado(p,'open',numero,estado);
+    const reintento=await post(p,original);
+    assert.equal(reintento.orderId,numero);
+    assert.equal(reintento.recovered,true);
     await sinFicha();
     if(estado!=='aprobado')await capture(p,estado==='parcial'?'14-whatsapp-parcial':'15-whatsapp-completo');
-  });
+  },disponibles);
   assert.equal(await contar(),previos+1);
+  const [final]=await sql(`SELECT JSON_UNQUOTE(JSON_EXTRACT(ficha_original,'$.contact')) anterior,
+    JSON_UNQUOTE(JSON_EXTRACT(ficha,'$.contact')) actual FROM arm_solicitudes WHERE pedido_id=?`,[numero]);
+  assert.equal(final.anterior,perfil.contact);
+  assert.notEqual(final.actual,perfil.contact);
+  assert.equal((await sql('SELECT pedido_id FROM carrito_invitado_acuses WHERE cliente_id=?',[cliente])).length,1);
+  console.log('PASS · WhatsApp. El intento original recupera el mismo acuse tras la corrección en ERP, la segunda firma y las dos tandas. El contacto inicial se conserva.');
   return {orderId:numero,customerId:cliente};
 }
 module.exports={run};

@@ -89,9 +89,7 @@ async function iniciar(){
         const sinVendedor=prueba.endsWith('/arm156/pruebas-oportunidad.cjs')||prueba.endsWith('/erp/primera.cjs');
         const fixture=sinVendedor&&sql.startsWith('CREATE TABLE pedidos (')
           ?sql.replace('vendedor_id INT NOT NULL DEFAULT 1','vendedor_id INT NULL'):sql;
-        // El ensayo de MySQL usa 0 como renglón pendiente. El de navegador usa NULL.
-        const conCero=prueba.endsWith('/arm158/pruebas.cjs')&&fixture.startsWith('CREATE TABLE pedido_preliminar_detalle (');
-        await pool.query(conCero?fixture.replace('pedido_id BIGINT NULL,','pedido_id BIGINT NULL DEFAULT 0,'):fixture);
+        await pool.query(fixture);
       }
     }
     const ensayo=require(prueba);

@@ -450,7 +450,7 @@ async function run({origin,account,password,pool,crearCuenta}){
     }
     assert.equal(errors,0);assert.equal(foreign,0);
   }catch(err){
-    console.error('Etapa interrumpida',stage,err.name,(err.stack||'').split('\n').map(l=>l.match(/(ensayo|web|whatsapp|carrusel)\.cjs:\d+:\d+/)?.[0]).filter(Boolean));
+    console.error('Etapa interrumpida',stage,err.name,(err.stack||'').split('\n').map(l=>l.match(/(ensayo|web|whatsapp|carrusel|simular-erp|verificar-ficha|solicitado|validar)\.cjs:\d+:\d+/)?.[0]).filter(Boolean));
     if(err.message?.startsWith('ARM ')||err.message?.startsWith('Tienda '))console.error(err.message.split('\n')[0].slice(0,120));
     for(const p of pages)console.error('Pantalla de ensayo',await p.locator('body').innerText({timeout:1000}).then(s=>s.slice(0,245)).catch(()=>'-'));
     throw Error('Falló la prueba en '+stage);

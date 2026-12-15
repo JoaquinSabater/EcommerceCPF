@@ -5,11 +5,15 @@ const {randomBytes}=require('node:crypto');
 const path=require('node:path');
 const {finalItems}=require('../whatsapp/arm/selecciones.json');
 const items=finalItems.map(({sku,cantidad})=>({sku,cantidad}));
-const profile={
+const {completar,revisar,verificarAlta,stockAntes}=require('./verificar-ficha.cjs');
+const parcial={
   business:'Comercio de ensayo',cuit:'30000000015',contact:'Contacto de prueba',
   phone:'1100000041',email:'ensayo@example.invalid',address:'Calle de prueba 123',
-  city:'Ciudad de ensayo',province:'Buenos Aires',zip:'8000'
+  city:'Ciudad de ensayo',province:'Buenos Aires',zip:'8000',
+  nombre:'Nombre web',apellido:'Apellido web',provincia_id:101,localidad_id:501,condicion_iva_id:71
 };
+const completo={...parcial,cuit:'30000000031',phone:'1100000042',email:'completo@example.invalid',
+  business:'Ensayo completo',nombre:'Nombre completo',apellido:'Apellido de muestra',condicion_iva_id:72};
 
 async function preparar(pool){
   const [[srv]]=await pool.query('SELECT DATABASE() base, @@global.skip_networking offline, @@global.event_scheduler eventos');
@@ -37,7 +41,7 @@ async function run({page,origin,pool}){
   const field=name=>page.locator('[name="'+name+'"]');
   const card=page.locator('.gridCards article').first();
   const capture=async file=>page.screenshot({path:path.join(__dirname,'../whatsapp/'+file+'.png'),animations:'disabled'});
-  const values=Object.values(profile).filter(v=>v.length>5);
+  const values=[...Object.values(parcial),...Object.values(completo)].filter(v=>typeof v==='string'&&v.length>5);
   const containsData=s=>values.some(v=>s.includes(v)||s.includes(encodeURIComponent(v))||s.includes(encodeURIComponent(v).replaceAll('%20','+')));
   let blocked=0;
   await page.route('**/*',r=>{
@@ -64,7 +68,7 @@ async function run({page,origin,pool}){
     await card.waitFor();
     if(!await page.locator('aside.shown').count())await button('Abrir carrito').click();
   }
-  async function review(selection){
+  async function review(selection,profile){
     const cart={cartId:randomBytes(16).toString('hex'),items:selection,until:Date.now()+3600000};
     await page.evaluate(data=>sessionStorage.setItem('cpf.invitado.v1',JSON.stringify(data)),cart);
     await page.reload();
@@ -72,70 +76,112 @@ async function run({page,origin,pool}){
     await button('Comprar como invitado').click();
     await title('Datos para tu pedido').waitFor();
     assert.equal(await page.locator('input[type=password]').count(),0);
-    for(const [name,value] of Object.entries(profile)){
-      if(name==='province')await field(name).selectOption(value);
-      else await field(name).fill(value);
+    if(selection.length===1){
+      await button('Volver a cargar').waitFor();
+      assert(await button('Revisar pedido').isDisabled());
+      await button('Volver a cargar').click();
     }
+    await completar(page,profile,{cambiarProvincia:selection.length===1});
     await field('addressConfirmed').check();
     await privacy();
     await button('Revisar pedido').click();
     await title('Revisá tu pedido').waitFor();
+    await revisar(page,profile);
+    if(selection.length===20&&profile===parcial){
+      await page.locator('main dl').screenshot({path:path.join(__dirname,'../whatsapp/08-datos.png'),animations:'disabled'});
+    }
     assert(await button('Confirmar pedido').isDisabled());
     await privacy();
   }
   await page.goto(origin+'/invitado');
   await card.waitFor();
-  await review(items.slice(0,1));
+  const api=origin+'/api/invitado/catalogos';
+  const consultar=(query='',method='GET')=>page.evaluate(async ({url,method})=>{
+    const res=await fetch(url,{method,credentials:'omit',cache:'no-store'});
+    return {status:res.status,control:res.headers.get('cache-control'),datos:res.ok?await res.json():null};
+  },{url:api+query,method});
+  const base=await consultar();
+  assert.equal(base.status,200);
+  assert.match(base.control,/no-store/);
+  assert.deepEqual(base.datos,{
+    provincias:[{id:101,nombre:'Buenos Aires'},{id:102,nombre:'Provincia de ensayo'}],
+    iva:[{id:72,descripcion:'Otra condición'},{id:71,descripcion:'Régimen de ensayo'}]
+  });
+  assert.deepEqual((await consultar('?provincia_id=102')).datos,{
+    localidades:[{id:503,nombre:'Ciudad de ensayo',provincia_id:102,codigopostal:'9000'}]
+  });
+  for(const invalido of ['?provincia_id=0','?provincia_id=1.5','?provincia_id=101&provincia_id=102','?cliente=1'])
+    assert.equal((await consultar(invalido)).status,400);
+  assert.equal((await consultar('','POST')).status,405);
+  console.log('PASS · Catálogos de consulta, sin caché, limitados a los campos de la ficha y a la provincia solicitada. Parámetros improcedentes y escritura rechazados.');
+  // El primer intento falla. La tienda debe ofrecer el reintento sin inventar valores.
+  await page.route(api,route=>route.fulfill({status:503,contentType:'application/json',body:'{}'}),{times:1});
+  await review(items.slice(0,1),parcial);
   await page.getByRole('alert').filter({hasText:/mínimo/}).waitFor();
   assert(await field('accepted').isDisabled());
   await button('Volver al carrito').click();
   await card.waitFor();
   assert.equal(await count(),before);
-  await review(items);
-  await page.getByText('20 códigos · 83 unidades',{exact:true}).waitFor();
-  await page.getByText('USD 205,00',{exact:true}).waitFor();
-  assert.equal(await page.locator('main li').count(),20);
-  await field('accepted').check();
-  await capture('09-web-revision');
-  await button('Confirmar pedido').click();
-  const receipt=page.getByText(/Pedido preliminar · Nº\s*\d+/).first();
-  await receipt.waitFor();
-  await privacy();
-  const rows=await query(`SELECT s.pedido_id,s.total_centavos,c.habilitado,c.vendedor_id,p.prospecto_id,t.estado,x.captador
-    FROM arm_solicitudes s JOIN clientes c ON c.id=s.cliente_id AND c.vendedor_id=s.vendedor_id
-    JOIN pedido_preliminar p ON p.id=s.pedido_id AND p.cliente_id=c.id AND p.vendedor_id=c.vendedor_id
-    JOIN arm_cierres x ON x.pedido_id=p.id AND x.vendedor_tecnico_id=c.vendedor_id AND x.canal='web' AND x.origen='web'
-    JOIN arm_pendientes t ON t.pedido_id=p.id
-    JOIN carrito_invitado_acuses a ON a.pedido_id=p.id AND a.cliente_id=c.id
-    WHERE s.canal='web' AND c.email=? AND c.cuit_dni=?`,[profile.email,profile.cuit]);
-  assert.equal(rows.length,1);
-  const row=rows[0],id=row.pedido_id;
-  assert.equal(Number(row.total_centavos),20500);
-  assert.equal(Number(row.habilitado),0);
-  assert.equal(Number(row.vendedor_id),901);
-  assert.equal(row.prospecto_id,null);
-  assert.equal(row.estado,'pendiente');
-  assert.equal(row.captador,'ARM_CAPTACION_DIGITAL');
-  const detail=await query('SELECT articulo_codigo_interno sku,cantidad_solicitada cantidad,precio_unitario precio FROM pedido_preliminar_detalle WHERE pedido_preliminar_id=? ORDER BY articulo_codigo_interno',[id]);
-  assert.deepEqual(detail.map(r=>[r.sku,Number(r.cantidad),Math.round(Number(r.precio)*100)]),
-    finalItems.map(r=>[r.sku,r.cantidad,r.unitCents]));
-  const checkId=async()=>assert.equal(Number(/Nº\s*(\d+)/.exec(await receipt.innerText())?.[1]),Number(id));
-  await checkId();
-  await page.reload();
-  await open();
-  await receipt.waitFor();
-  await checkId();
-  await privacy();
-  await capture('10-web-recibo');
-  const {probarParciales,recargarEstado}=require('./simular-erp.cjs');
-  await probarParciales(pool,id,'web',async estado=>{
-    await recargarEstado(page,'guestStatus',id,estado,open);
+  console.log('PASS · Web móvil. Cambio de provincia borra la localidad homónima y exige reconfirmar la dirección. IVA sin valor inicial, ficha y precios visibles antes de aceptar.');
+  const {probarCompleto,probarParciales,recargarEstado}=require('./simular-erp.cjs');
+  for(const profile of [parcial,completo]){
+    const auto=profile===completo;
+    const disponibles=await stockAntes(pool);
+    // El segundo comercio ya estaba calificado, sin cliente ni oportunidad asociada.
+    if(auto)await query(`INSERT INTO prospectos(id,cuit,email,telefono,vendedor_id,provincia_id,convertido)
+      VALUES(8800,?,?,?,901,NULL,0)`,['30-00000003-1',profile.email.toUpperCase(),'(11) 0000-0042']);
+    await review(items,profile);
+    await page.getByText('20 códigos · 83 unidades',{exact:true}).waitFor();
+    await page.getByText('USD 205,00',{exact:true}).waitFor();
+    assert.equal(await page.locator('main li').count(),20);
+    await field('accepted').check();
+    if(!auto)await capture('09-web-revision');
+    await button('Confirmar pedido').click();
+    const receipt=page.getByText(/Pedido preliminar · Nº\s*\d+/).first();
+    await receipt.waitFor();
+    await privacy();
+    const rows=await query(`SELECT s.pedido_id,s.total_centavos,c.habilitado,c.vendedor_id,p.prospecto_id,t.estado,x.captador
+      FROM arm_solicitudes s JOIN clientes c ON c.id=s.cliente_id AND c.vendedor_id=s.vendedor_id
+      JOIN pedido_preliminar p ON p.id=s.pedido_id AND p.cliente_id=c.id AND p.vendedor_id=c.vendedor_id
+      JOIN arm_cierres x ON x.pedido_id=p.id AND x.vendedor_tecnico_id=c.vendedor_id AND x.canal='web' AND x.origen='web'
+      JOIN arm_pendientes t ON t.pedido_id=p.id
+      JOIN carrito_invitado_acuses a ON a.pedido_id=p.id AND a.cliente_id=c.id
+      WHERE s.canal='web' AND c.email=? AND c.cuit_dni=?`,[profile.email,profile.cuit]);
+    assert.equal(rows.length,1);
+    const row=rows[0],id=row.pedido_id;
+    await verificarAlta(pool,id,profile,'web',20);
+    if(auto){
+      assert.deepEqual(await query('SELECT crm_id FROM arm_solicitudes WHERE pedido_id=?',[id]),[{crm_id:8800}]);
+      console.log('PASS · Web. Vinculación del mismo prospecto CRM con formato normalizado. Se completa la provincia pendiente.');
+    }
+    assert.equal(Number(row.total_centavos),20500);
+    assert.equal(Number(row.habilitado),0);
+    assert.equal(Number(row.vendedor_id),901);
+    assert.equal(row.prospecto_id,null);
+    assert.equal(row.estado,'pendiente');
+    assert.equal(row.captador,'ARM_CAPTACION_DIGITAL');
+    const detail=await query('SELECT articulo_codigo_interno sku,cantidad_solicitada cantidad,precio_unitario precio FROM pedido_preliminar_detalle WHERE pedido_preliminar_id=? ORDER BY articulo_codigo_interno',[id]);
+    assert.deepEqual(detail.map(r=>[r.sku,Number(r.cantidad),Math.round(Number(r.precio)*100)]),
+      finalItems.map(r=>[r.sku,r.cantidad,r.unitCents]));
+    const checkId=async()=>assert.equal(Number(/Nº\s*(\d+)/.exec(await receipt.innerText())?.[1]),Number(id));
+    await checkId();
+    await page.reload();
+    await open();
+    await receipt.waitFor();
     await checkId();
     await privacy();
-    await capture({aprobado:'11-web-aprobado',parcial:'12-web-parcial',completo:'13-web-completo'}[estado]);
-  });
-  assert.equal(await count(),before+1);
-  assert.equal((await query('SELECT pedido_id FROM carrito_invitado_acuses WHERE pedido_id=?',[id])).length,1);
-  console.log('PASS · Web directa móvil. Mínimo, 20 códigos / 83 unidades / USD 205, ficha sin persistencia ni salida externa, alta inhabilitada y acuse único recuperado al recargar.');
+    if(!auto)await capture('10-web-recibo');
+    const probar=auto?probarCompleto:probarParciales;
+    await probar(pool,id,'web',async estado=>{
+      await recargarEstado(page,'guestStatus',id,estado,open);
+      await checkId();
+      await privacy();
+      await capture(auto?'16-web-automatico':{aprobado:'11-web-aprobado',parcial:'12-web-parcial',completo:'13-web-completo'}[estado]);
+    },disponibles);
+    assert.equal(await count(),before+(auto?2:1));
+    assert.equal((await query('SELECT pedido_id FROM carrito_invitado_acuses WHERE pedido_id=?',[id])).length,1);
+    if(!auto)await button('Volver a la tienda').click();
+  }
+  console.log('PASS · Web móvil con dos comercios. Mínimo, 20 códigos / 83 unidades / USD 205 por recorrido, ficha sin persistencia ni salida externa, alta inhabilitada y acuse único por comercio al recargar.');
 }
 module.exports={run};

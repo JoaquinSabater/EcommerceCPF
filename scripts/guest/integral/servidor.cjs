@@ -56,7 +56,10 @@ async function seed(pool,password){
   await pool.query('ALTER TABLE clientes ADD cuit_dni VARCHAR(15), ADD nombre VARCHAR(32), ADD apellido VARCHAR(32), ADD email VARCHAR(160), ADD telefono VARCHAR(24)');
   await pool.query("UPDATE clientes SET cuit_dni=LPAD(id,11,'0'), nombre='Cliente', apellido='Sintético', email='ensayo@local.invalid',telefono='';");
   await pool.query('ALTER TABLE clientes_auth ADD password_hash VARCHAR(100), ADD email_verified TINYINT NOT NULL DEFAULT 1');
-  if(process.env.GUEST_PENDING_V158==='1')await require('../arm158/instalar.cjs').banco(pool);
+  if(process.env.GUEST_PENDING_V158==='1'){
+    await require('../arm1510/maestros.cjs')(pool);
+    await require('../arm158/instalar.cjs').banco(pool);
+  }
   if(!arm156)await pool.execute('UPDATE clientes_auth SET password_hash=? WHERE cliente_id=37',[await bcrypt.hash(password,8)]);
   assert.equal(Number((await pool.query('SELECT COUNT(*) n FROM pedido_preliminar'))[0][0].n),0);
 }
@@ -74,6 +77,7 @@ async function run(){
       const target=new URL(request.url,origin),url=target.pathname;
       const allowed=['/','/public','/public/carrito','/invitado','/favicon.ico','/logo_orange_on_transparent.png','/cart.svg','/not-image.png','/api/auth/login','/api/invitado/productos','/api/invitado/revisar','/api/invitado/confirmar'];
       if(process.env.GUEST_SEARCH_V151==='1')allowed.push('/api/search');
+      if(process.env.GUEST_PROFILE_V1510==='1')allowed.push('/api/invitado/catalogos');
       if(whatsapp)allowed.push('/api/invitado/arm','/api/invitado/seleccion','/invitado/seleccion');
       if(target.origin!==origin||(!allowed.includes(url)&&!url.startsWith('/_next/static/')&&url!=='/_next/image')){
         response.writeHead(404);response.end();return;

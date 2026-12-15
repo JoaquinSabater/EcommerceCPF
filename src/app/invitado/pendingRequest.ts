@@ -14,8 +14,8 @@ export function pendingNotice(progress?:Progress){
     const left=total-done;
     return `Ya procesamos ${done} de ${total} códigos. ${left===1?'Queda 1 pendiente':'Quedan '+left+' pendientes'}. Podés volver a consultar este pedido sin enviarlo de nuevo.`;
   }
-  if(stage==='processed')return 'Tu pedido ya pasó a definitivo. Consultanos por WhatsApp para seguirlo.';
-  if(stage==='approved')return 'Ventas y Administración aprobaron tus datos. El equipo todavía tiene que procesar el pedido.';
+  if(stage==='processed')return 'Ya procesamos todos los códigos de tu pedido. Consultanos por WhatsApp para seguirlo.';
+  if(stage==='approved')return 'Ventas y Administración aprobaron tus datos. Tu pedido está en revisión. No hace falta que vuelvas a enviarlo.';
   if(stage==='partial'||stage==='review')return 'Tu solicitud requiere revisión. Escribinos por WhatsApp con este número antes de hacer otro pedido.';
   return 'Recibimos tu pedido. Queda pendiente hasta que Ventas y Administración aprueben tus datos. El envío se cotiza aparte. Todavía no se reservó mercadería ni se realizó un cobro.';
 }

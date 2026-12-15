@@ -1,5 +1,7 @@
 # Carrito 1.5.9 · Alta de invitado y carrusel de diseños
 
+> Documento histórico. En esta rama rige la [guía 1.5.10](../arm1510/LEEME.md). Usar sus comandos y sus criterios de aprobación y conversión.
+
 **15/12/2026 · Responsable funcional Dirección · Ensayo técnico Sistemas · Validación funcional Ventas y Administración**
 
 Último cambio — La [guía de la 1.5.9](../arm159/LEEME.md) reemplaza el contrato de conversión de la 1.5.8. El enlace entre un preliminar y los definitivos se consulta en cada renglón. La carpeta arm158 conserva las rutas de alta, aprobación y carrusel. Usar sólo esta rama sobre una copia nueva, con las funciones apagadas por defecto.

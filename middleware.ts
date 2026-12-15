@@ -91,6 +91,13 @@ export function middleware(request: NextRequest) {
     return response;
   }
 
+  if (pathname === '/api/invitado/catalogos') {
+    if (!guestEnabled || process.env.GUEST_WHATSAPP_V155 !== '1' || process.env.GUEST_PROFILE_V1510 !== '1' || process.env.GUEST_PENDING_V158 !== '1')
+      return new NextResponse(null, {status:404,headers:noStore});
+    if (request.method !== 'GET') return new NextResponse(null, {status:405,headers:{...noStore, Allow:'GET'}});
+    return NextResponse.next();
+  }
+
   if (pathname.startsWith('/api/')) {
     if (pathname === '/api/invitado/productos' || pathname === '/api/invitado/revisar' ||
         pathname === '/api/invitado/confirmar') {

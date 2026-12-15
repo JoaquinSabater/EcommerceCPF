@@ -88,14 +88,20 @@
 .total { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 8px; font-weight:bold; }
 .total b { font-size:23px; letter-spacing:-.55px; }
 .shipping { display:flex; align-items:center; gap:8px; font-weight:bold; font-size:14px; margin-top:18px; }
-.panel .link { margin-bottom:7px; }
-.panel .link+p { padding-top:15px; border-top:1px solid var(--line); }
+.shipping+p { padding-top:15px; margin-top:15px; border-top:1px solid var(--line); }
+.review { display:grid; gap:16px; min-width:0; }
+.details { display:grid; gap:10px; padding:15px 0; margin:14px 0 0; border-block:1px solid var(--line); }
+.details dt { color:var(--muted); font-size:13px; }
+.details dd { margin:0; font-size:15px; font-weight:bold; }
+.review .link { margin-top:8px; }
+.names { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
 @media(max-width:375px){
   .bar span { display:none; }
   .card,.panel { padding:15px; }
-  .location { display:block; }
+  .location,.names { display:block; }
 }
 @media(min-width:540px){
+  .details { grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; }
   .items li { grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:14px; }
   .price { display:grid; justify-items:end; }
 }

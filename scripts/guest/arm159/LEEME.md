@@ -1,5 +1,7 @@
 # Carrito 1.5.9 · Conversión parcial por renglón
 
+> Documento histórico. En esta rama rige la [guía 1.5.10](../arm1510/LEEME.md). Usar sus comandos y sus criterios de aprobación y conversión.
+
 **15/12/2026 · Responsable de la prueba Sistemas · Validación funcional Ventas y Administración · Base 1.5.8, revisión 3974711**
 
 Último cambio — La tienda consulta el destino de cada renglón en `pedido_preliminar_detalle.pedido_id`. Un preliminar puede terminar en varios pedidos. El ERP decide qué procesa y cuándo. Esta entrega es para pruebas aisladas y contiene las mejoras anteriores.

@@ -2,8 +2,9 @@
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {ArrowLeft,ArrowRight,Check,ClipboardList,MapPin,PencilLine,Store,Truck} from 'lucide-react';
-import {guestInvalidFields,guestLimits,guestProvinces,normalizeGuestProfile,type GuestProfile} from '@/lib/guestRegistration';
+import {guestInvalidFields,guestLimits,normalizeGuestProfile,type GuestProfile} from '@/lib/guestRegistration';
 import type {Progress} from './pendingRequest';
+import {useGuestCatalogs} from './useGuestCatalogs';
 import css from './guestCheckout.module.css';
 
 type Props={
@@ -11,31 +12,38 @@ type Props={
   onClose:()=>void;
   onDone:(orderId:number,progress?:Progress)=>void;
 };
-type Field=keyof GuestProfile;
+type Field=Exclude<keyof GuestProfile,'province'|'city'>;
+type Choice='provincia_id'|'localidad_id'|'condicion_iva_id';
+const order:Field[]=['business','cuit','condicion_iva_id','nombre','apellido','contact','phone','email',
+  'address','provincia_id','localidad_id','zip'];
 type Review={
   lines:{sku:string;title:string;cantidad:number;unitCents:number}[];
-  totalCents:number;minimumCents:number;proof:string;expires:number;
+  totalCents:number;minimumCents:number;proof:string;expires:number;ivaLabel:string;
 };
 type Action='guestReview'|'guestConfirm'|'guestStatus';
-const initial:GuestProfile={business:'',cuit:'',contact:'',phone:'',email:'',address:'',city:'',province:'',zip:''};
+const initial:GuestProfile={business:'',cuit:'',contact:'',phone:'',email:'',address:'',city:'',province:'',zip:'',
+  nombre:'',apellido:'',provincia_id:0,localidad_id:0,condicion_iva_id:0};
 const labels:Record<Field,string>={
-  business:'Razón social',cuit:'CUIT',contact:'Nombre y apellido de contacto',phone:'Teléfono',
-  email:'Correo electrónico',address:'Calle y número',city:'Localidad',province:'Provincia',zip:'Código postal'
+  business:'Razón social',cuit:'CUIT',contact:'Contacto comercial',phone:'Teléfono',
+  email:'Correo electrónico',address:'Calle y número',localidad_id:'Localidad',provincia_id:'Provincia',zip:'Código postal',
+  nombre:'Nombre',apellido:'Apellido',condicion_iva_id:'Condición frente al IVA'
 };
 const hints:Partial<Record<Field,string>>={
   cuit:'11 dígitos, con o sin guiones.',phone:'Incluí el código de área.',address:'Agregá piso y departamento si corresponde.'
 };
 const correct:Record<Field,string>={
   business:'Ingresá la razón social de tu comercio.',cuit:'Revisá los 11 dígitos del CUIT.',
-  contact:'Ingresá el nombre de la persona de contacto.',phone:'Revisá el número y el código de área.',
-  email:'Revisá la dirección de correo.',address:'Ingresá el domicilio de entrega.',city:'Ingresá la localidad.',
-  province:'Elegí una provincia.',zip:'Usá 4 dígitos o el código postal argentino de 8 caracteres.'
+  contact:'Ingresá el contacto comercial.',phone:'Revisá el número y el código de área.',
+  email:'Revisá la dirección de correo.',address:'Ingresá el domicilio de entrega.',localidad_id:'Elegí una localidad.',
+  nombre:'Ingresá tu nombre.',apellido:'Ingresá tu apellido.',condicion_iva_id:'Elegí tu condición frente al IVA.',
+  provincia_id:'Elegí una provincia.',zip:'Usá 4 dígitos o el código postal argentino de 8 caracteres.'
 };
 const messages:Record<string,string>={
   INVALID:'No pudimos verificar los datos. Revisá la ficha y los artículos del carrito.',
   MINIMUM:'El mínimo para la primera compra es de USD 200 en mercadería. Volvé al carrito para completar el pedido.',
   ACCOUNT:'Necesitamos comprobar los datos de tu cuenta. Consultanos por WhatsApp antes de continuar.',
-  CHANGED:'Cambió un precio, producto o cantidad disponible. Volvé al carrito y revisá la selección.',
+  LEGACY:'Hay un pedido anterior que debemos revisar. Consultanos por WhatsApp antes de volver a confirmar.',
+  CHANGED:'Hay cambios en los datos o la selección. Revisá la ficha, los productos y los precios antes de confirmar.',
   STALE:'Hay cambios en tu selección. Volvé al carrito y actualizala antes de continuar.',
   EXPIRED:'Venció la revisión. Volvé a revisar los productos y precios antes de confirmar.',
   CHECK:'Necesitamos verificar tu solicitud. Contactanos por WhatsApp.',
@@ -50,7 +58,7 @@ function isReview(value:unknown):value is Review{
   const r=value as Partial<Review>|null;
   if(!r||!Array.isArray(r.lines)||!r.lines.length||r.lines.length>250||
     !positive(r.totalCents)||r.minimumCents!==20000||!positive(r.expires)||
-    typeof r.proof!=='string'||!r.proof.trim())return false;
+    typeof r.proof!=='string'||!r.proof.trim()||typeof r.ivaLabel!=='string'||!r.ivaLabel.trim())return false;
   const codes=new Set<string>();
   let sum=0;
   for(const l of r.lines){
@@ -64,6 +72,7 @@ function isReview(value:unknown):value is Review{
 
 export default function GuestCheckout({request,onClose,onDone}:Props){
   const [profile,setProfile]=useState<GuestProfile>(initial);
+  const {provincias,iva,localidades,error:catalogError,retry}=useGuestCatalogs(profile.provincia_id);
   const [invalid,setInvalid]=useState<Field[]>([]);
   const [addressConfirmed,confirmAddress]=useState(false);
   const [attempted,setAttempted]=useState(false);
@@ -103,29 +112,54 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
   },[uncertain,busy]);
 
   function update(key:Field,value:string){
-    setProfile(p=>({...p,[key]:value}));
-    setInvalid(keys=>keys.filter(k=>k!==key));
-    if(['address','city','province','zip'].includes(key)){
+    const id=Number(value);
+    const province=key==='provincia_id'?provincias.find(p=>p.id===id):undefined;
+    const city=key==='localidad_id'?localidades.find(c=>c.id===id):undefined;
+    if(key==='provincia_id'){
+      setProfile(p=>({...p,provincia_id:province?.id??0,province:province?.nombre??'',localidad_id:0,city:''}));
+    }else if(key==='localidad_id'){
+      setProfile(p=>({...p,localidad_id:city?.id??0,city:city?.nombre??''}));
+    }else if(key==='condicion_iva_id'){
+      setProfile(p=>({...p,condicion_iva_id:iva.find(i=>i.id===id)?.id??0}));
+    }else setProfile(p=>({...p,[key]:value}));
+    setInvalid(keys=>keys.filter(k=>k!==key&&!(key==='provincia_id'&&k==='localidad_id')));
+    if(['address','localidad_id','provincia_id','zip'].includes(key)){
       confirmAddress(false);
       setAttempted(false);
     }
   }
+  function choice(key:Choice){
+    const rows=key==='provincia_id'?provincias:key==='localidad_id'?localidades:iva;
+    const placeholder=key==='localidad_id'&&!profile.provincia_id?'Elegí primero la provincia':
+      !rows.length?(catalogError?'Sin datos disponibles':'Cargando…'):
+      key==='provincia_id'?'Elegí una provincia':key==='localidad_id'?'Elegí una localidad':'Elegí tu condición';
+    return <select id={'guest-'+key} name={key} value={profile[key]||''} required disabled={!rows.length}
+        aria-invalid={invalid.includes(key)} aria-describedby={invalid.includes(key)?'guest-'+key+'-hint':undefined}
+        onChange={e=>update(key,e.currentTarget.value)}>
+      <option value="">{placeholder}</option>
+      {rows.map(r=><option key={r.id} value={r.id}>
+        {'descripcion' in r?r.descripcion:r.nombre}{'codigopostal' in r&&r.codigopostal?' · CP '+r.codigopostal:''}
+      </option>)}
+    </select>;
+  }
   function field(key:Field){
     const error=invalid.includes(key);
     const id='guest-'+key;
-    const common={id,name:key,value:profile[key],required:true,'aria-invalid':error,
-      'aria-describedby':error||hints[key]?id+'-hint':undefined};
     return <div className={css.field}>
       <label htmlFor={id}>{labels[key]}</label>
-      {key==='province'?
-        <select {...common} onChange={e=>update(key,e.currentTarget.value)}>
-          <option value="">Elegí una provincia</option>
-          {guestProvinces.map(p=><option key={p} value={p}>{p}</option>)}
-        </select>:
-        <input {...common} type={key==='email'?'email':key==='phone'?'tel':'text'} maxLength={guestLimits[key]}
+      {key==='provincia_id'||key==='localidad_id'||key==='condicion_iva_id'?choice(key):
+        <input id={id} name={key} value={profile[key]} required aria-invalid={error}
+          aria-describedby={error||hints[key]?id+'-hint':undefined}
+          type={key==='email'?'email':key==='phone'?'tel':'text'} maxLength={guestLimits[key]}
           inputMode={key==='cuit'?'numeric':undefined} autoComplete="off" onChange={e=>update(key,e.currentTarget.value)}/>}
       {(error||hints[key])&&<small id={id+'-hint'} className={error?css.invalid:undefined}>{error?correct[key]:hints[key]}</small>}
     </div>;
+  }
+  function summary(key:Field){
+    if(key==='provincia_id')return profile.province;
+    if(key==='localidad_id')return profile.city;
+    if(key==='condicion_iva_id')return review?.ivaLabel;
+    return profile[key];
   }
   function edit(message=''){
     setReview(null);accept(false);notify(message);
@@ -151,9 +185,12 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
       if(action==='guestStatus'&&orderId===null){
         hold(false);edit('No encontramos un pedido registrado. Revisá la selección antes de volver a confirmar.');return;
       }
-      if(action!=='guestReview'||!isReview(result))throw Error();
+      if(action!=='guestReview'||!data||!isReview(result))throw Error();
       if(result.expires<=Date.now()){edit(messages.EXPIRED);return}
-      setReview(result);accept(false);
+      if(result.ivaLabel!==iva.find(i=>i.id===data.condicion_iva_id)?.descripcion){
+        edit('Cambió la condición de IVA. Recargá la página y revisá tus datos antes de continuar.');return;
+      }
+      setProfile(data);setReview(result);accept(false);
     }catch(e){
       if(!alive.current)return;
       const code=(e as {code?:string}|null)?.code;
@@ -170,7 +207,8 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
   }
   function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    const errors=guestInvalidFields(profile);
+    const invalid=guestInvalidFields(profile).map(k=>k==='city'?'localidad_id':k==='province'?'provincia_id':k);
+    const errors=order.filter(k=>invalid.includes(k));
     setInvalid(errors);setAttempted(true);
     if(errors.length||!addressConfirmed){
       const first=form.current?.elements.namedItem(errors[0]??'addressConfirmed');
@@ -196,7 +234,7 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
       <div className={css.heading}>
         <div className={css.step}>{uncertain?'Estado del envío':review?'Paso 2 de 2 · Confirmación':'Paso 1 de 2 · Compra como invitado'}</div>
         <h1 ref={heading} tabIndex={-1}>{uncertain?'Verificá tu pedido':review?'Revisá tu pedido':'Datos para tu pedido'}</h1>
-        {!uncertain&&<p>{review?'Revisá los modelos, las cantidades y los precios antes de enviar el pedido.':
+        {!uncertain&&<p>{review?'Revisá tus datos, los modelos, las cantidades y los precios antes de enviar el pedido.':
           'Completá los datos de tu comercio y de entrega. Podés continuar sin crear una contraseña.'}</p>}
       </div>
       {notice&&<div className={css.notice} role="alert" ref={alert} tabIndex={-1}>{notice}</div>}
@@ -204,6 +242,14 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
         {busy?'Verificando…':'Verificar envío'}
       </button>:review?
       <div className={css.grid}>
+        <div className={css.review}>
+        <section className={css.card} aria-labelledby="guest-profile">
+          <h2 id="guest-profile"><Store size={21} aria-hidden/>Datos del comercio y de entrega</h2>
+          <dl className={css.details}>
+            {order.map(key=><div key={key}><dt>{labels[key]}</dt><dd>{summary(key)}</dd></div>)}
+          </dl>
+          <button className={css.link} disabled={busy} onClick={()=>edit()}><PencilLine size={16} aria-hidden/>Corregir datos</button>
+        </section>
         <section className={css.card} aria-labelledby="guest-lines">
           <h2 id="guest-lines"><ClipboardList aria-hidden size={21}/>Artículos del pedido</h2>
           <p>{review.lines.length} {review.lines.length===1?'código':'códigos'} · {units} {units===1?'unidad':'unidades'}</p>
@@ -214,17 +260,17 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
             </li>)}
           </ul>
         </section>
+        </div>
         <aside className={css.panel} aria-label="Resumen del pedido">
           <div className={css.total}><span>Mercadería</span><b>{money(review.totalCents)}</b></div>
           <p>Mínimo de compra USD 200 en mercadería.</p>
           {missing>0&&<div className={css.notice} role="alert">Te faltan {money(missing)} para llegar al mínimo. Volvé al carrito para agregar productos.</div>}
           <div className={css.shipping}><Truck size={20} aria-hidden/>Envío a cotizar por separado</div>
-          <button className={css.link} disabled={busy} onClick={()=>edit()}><PencilLine size={16} aria-hidden/>Corregir datos</button>
           <p>El pedido quedará pendiente de validación por Administración y Ventas. En este paso no se cobra ni se reserva stock.</p>
           <label className={css.check}>
             <input type="checkbox" name="accepted" checked={accepted} disabled={busy||missing>0}
               onChange={e=>accept(e.currentTarget.checked)}/>
-            <span>Confirmo los artículos, las cantidades y los precios. Entiendo que el envío se cotiza aparte.</span>
+            <span>Confirmo mis datos, los artículos, las cantidades y los precios. Entiendo que el envío se cotiza aparte.</span>
           </label>
           <button className={css.primary} disabled={!accepted||busy||missing>0} onClick={()=>run('guestConfirm')}>
             {busy?'Verificando…':'Confirmar pedido'}<Check size={19} aria-hidden/>
@@ -234,12 +280,18 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
       <form ref={form} onSubmit={submit} className={css.grid} autoComplete="off" noValidate>
         <fieldset className={css.card} disabled={busy} aria-labelledby="guest-business">
           <h2 id="guest-business"><Store size={21} aria-hidden/>Tu comercio</h2>
-          {field('business')}{field('cuit')}{field('contact')}{field('phone')}{field('email')}
+          {field('business')}{field('cuit')}{field('condicion_iva_id')}
+          <div className={css.names}>{field('nombre')}{field('apellido')}</div>
+          {field('contact')}{field('phone')}{field('email')}
         </fieldset>
         <fieldset className={css.card} disabled={busy} aria-labelledby="guest-delivery">
           <h2 id="guest-delivery"><MapPin size={21} aria-hidden/>Entrega</h2>
-          {field('address')}{field('province')}
-          <div className={css.location}>{field('city')}{field('zip')}</div>
+          {field('address')}{field('provincia_id')}
+          <div className={css.location}>{field('localidad_id')}{field('zip')}</div>
+          {catalogError&&<div role="alert" className={css.notice}>
+            <p>{catalogError}</p>
+            <button type="button" className={css.link} onClick={retry}>Volver a cargar</button>
+          </div>}
           <label className={css.check}>
             <input type="checkbox" name="addressConfirmed" checked={addressConfirmed} required
               aria-invalid={attempted&&!addressConfirmed} aria-describedby={attempted&&!addressConfirmed?'guest-check':undefined}
@@ -251,7 +303,7 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
             <b>Primera compra desde USD 200 en mercadería</b>
             <p>El envío se cotiza aparte. En el siguiente paso vas a ver los precios y la disponibilidad actualizados.</p>
           </div>
-          <button className={css.primary} type="submit" disabled={busy}>{busy?'Revisando…':'Revisar pedido'}<ArrowRight size={18} aria-hidden/></button>
+          <button className={css.primary} type="submit" disabled={busy||!!catalogError||!provincias.length||!!profile.provincia_id&&!localidades.length}>{busy?'Revisando…':'Revisar pedido'}<ArrowRight size={18} aria-hidden/></button>
         </fieldset>
       </form>}
     </div>

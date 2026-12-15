@@ -1,9 +1,17 @@
--- 1.5.8 · Esquema auxiliar en una copia aislada nueva.
--- Sólo almacena referencias locales en el espacio de pruebas. No son altas de CRM.
+-- 1.5.10 · Sólo para banco aislado. La referencia ARM y la del CRM son independientes.
 CREATE TABLE arm_ingresos_web (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   serie CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE
 ) ENGINE=InnoDB AUTO_INCREMENT=1000000001;
+
+-- Sólo el adaptador de confianza asocia una oportunidad de WhatsApp al CRM.
+CREATE TABLE arm_mapa_crm (
+  prospecto_id BIGINT PRIMARY KEY,
+  crm_id BIGINT NOT NULL UNIQUE,
+  UNIQUE (prospecto_id,crm_id),
+  FOREIGN KEY (prospecto_id) REFERENCES arm_oportunidades(prospecto_id),
+  FOREIGN KEY (crm_id) REFERENCES prospectos(id)
+) ENGINE=InnoDB;
 
 CREATE TABLE arm_solicitudes (
   pedido_id BIGINT NOT NULL PRIMARY KEY,
@@ -12,7 +20,15 @@ CREATE TABLE arm_solicitudes (
   vendedor_id INT NOT NULL,
   revision BIGINT NOT NULL CHECK (revision>0),
   huella CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+  crm_id BIGINT NOT NULL UNIQUE,
+  ficha_original JSON NOT NULL,
   ficha JSON NOT NULL,
+  nombre VARCHAR(100) GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(ficha,'$.nombre'))) STORED,
+  apellido VARCHAR(100) GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(ficha,'$.apellido'))) STORED,
+  provincia_id INT GENERATED ALWAYS AS (JSON_EXTRACT(ficha,'$.provincia_id')) STORED,
+  localidad_id INT GENERATED ALWAYS AS (JSON_EXTRACT(ficha,'$.localidad_id')) STORED,
+  condicion_iva_id INT GENERATED ALWAYS AS (JSON_EXTRACT(ficha,'$.condicion_iva_id')) STORED,
+  FOREIGN KEY (prospecto_id,crm_id) REFERENCES arm_mapa_crm(prospecto_id,crm_id),
   intento CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
   titular CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   canal ENUM('web','whatsapp') NOT NULL,

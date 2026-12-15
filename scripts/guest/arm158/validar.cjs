@@ -1,5 +1,5 @@
 'use strict';
-// 1.5.9 · Sólo por una conexión dedicada del responsable a una copia de ensayo.
+// 1.5.10 · Sólo por una conexión dedicada del responsable a una copia de ensayo.
 // La revisión, la huella y la referencia se conservan fuera del navegador del comprador.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -15,7 +15,7 @@ async function entorno(cx){
   assert(/^(cpf_carrito_ensayo|(?:prueba|tienda)_[0-9a-f]{16})$/.test(s.db)&&
     Number(s.offline)===1&&['OFF','DISABLED'].includes(s.eventos)&&/^8\./.test(s.motor),'Sólo réplica aislada');
 }
-async function instalarBloqueo(cx){
+async function instalarBloqueo(cx,sembrarAnterior){
   await entorno(cx);
   const [[count]]=await cx.query('SELECT COUNT(*) n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()');
   assert.equal(Number(count.n),0,'Se requiere una copia nueva, sin disparadores previos');
@@ -30,6 +30,12 @@ async function instalarBloqueo(cx){
   assert.equal(Number(reserved.n),1,'Reservar primero el identificador técnico');
   const [[prev]]=await cx.query('SELECT COUNT(*) n FROM arm_solicitudes');
   assert.equal(Number(prev.n),0,'Instalar la barrera antes de aceptar solicitudes');
+  if(sembrarAnterior){
+    const [[base]]=await cx.query('SELECT DATABASE() db');
+    assert.match(base.db,/^prueba_[a-f0-9]{16}$/);
+    assert.equal(sembrarAnterior,require('../arm1510/legado.cjs').sembrar);
+    await sembrarAnterior(cx);
+  }
   const ddl=fs.readFileSync(path.join(__dirname,'bloqueo.sql'),'utf8');
   const parts=ddl.replace(/^\s*(?:--[^\n]*|DELIMITER [^\n]*)$/gm,'').split('$$').map(s=>s.trim()).filter(Boolean);
   for(const sql of parts){
@@ -48,9 +54,9 @@ async function instalarBloqueo(cx){
   // Exponer sólo el resultado de la comprobación. La tienda no necesita privilegios DDL.
   const names=expected.map(n=>"'"+n+"'").join(',');
   await cx.query('CREATE SQL SECURITY DEFINER VIEW arm_barrera AS SELECT COUNT(*)='+expected.length+
-    ' AS completa,159 AS version FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('+names+')');
+    ' AS completa,1510 AS version FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('+names+')');
   const [[guard]]=await cx.query('SELECT completa,version FROM arm_barrera');
-  assert.equal(guard.version,159,'Versión de barrera incompatible');
+  assert.equal(guard.version,1510,'Versión de barrera incompatible');
   assert.equal(guard.completa,1,'Control de instalación incompleto');
 }
 function formato(d){
@@ -74,7 +80,7 @@ async function validar(cx,d){
   await cx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
   await cx.beginTransaction();
   try{
-    const [rows]=await cx.execute(`SELECT cliente_id FROM arm_solicitudes
+    const [rows]=await cx.execute(`SELECT cliente_id FROM arm_revision
       WHERE pedido_id=? AND revision=? AND huella=? FOR UPDATE`,[d.pedido_id,d.revision,d.huella]);
     assert.equal(rows.length,1,'La solicitud cambió o no existe');
     await autorizado(cx,d);
@@ -97,6 +103,14 @@ async function validar(cx,d){
       if(d.decision!=='aprobar')await cx.execute('UPDATE clientes SET habilitado=0 WHERE id=? AND habilitado=1',[rows[0].cliente_id]);
     }
     const result={estado:await estado(),repetida:exists.length===1};
+    if(result.estado==='aprobado'&&!result.repetida){
+      // La tienda nunca llama este módulo. Sólo el banco descartable incluye
+      // un simulador del efecto de la segunda firma, en la misma transacción.
+      const [[base]]=await cx.query('SELECT DATABASE() db');
+      if(/^(prueba|tienda)_[a-f0-9]{16}$/.test(base.db)){
+        result.emision=await require('../arm1510/solicitado.cjs').automatico(cx,d.pedido_id,rows[0].cliente_id);
+      }
+    }
     await cx.commit();
     return result;
   }catch(e){await cx.rollback();throw e}
@@ -109,6 +123,42 @@ async function consulta(cx,d,fn){
     const result=await fn();
     await cx.commit();return result;
   }catch(e){await cx.rollback();throw e}
+}
+// Adaptador de ensayo. El formulario de compra nunca autoriza correcciones.
+async function corregir(cx,d,cambios){
+  assert(entero(d.pedido_id)&&entero(d.revision)&&typeof d.huella==='string'&&/^[a-f0-9]{64}$/.test(d.huella));
+  return consulta(cx,d,async()=>{
+    await require('../arm1510/solicitado.cjs').laboratorio(cx);
+    const [rows]=await cx.execute('SELECT * FROM arm_revision WHERE pedido_id=? AND revision=? AND huella=? FOR UPDATE',
+      [d.pedido_id,d.revision,d.huella]);
+    assert.equal(rows.length,1,'Revisar nuevamente la ficha');
+    const {ficha,cliente_id,vendedor_id,crm_id,prospecto_id}=rows[0];
+    // No cambiar la identidad, el domicilio ni la compra aceptada.
+    const editables=['nombre','apellido','condicion_iva_id','contact'];
+    if(Object.keys(ficha).length===9)editables.push('localidad_id','provincia_id');
+    assert(cambios&&Object.getPrototypeOf(cambios)===Object.prototype&&Object.keys(cambios).length>0);
+    for(const [k,v] of Object.entries(cambios)){
+      assert(editables.includes(k),'Campo no editable');
+      if(k.endsWith('_id')){assert(entero(v));ficha[k]=v}
+      else{
+        assert(typeof v==='string'&&!/[<>\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(v));
+        const valor=v.normalize('NFC').trim();
+        assert(valor&&Array.from(valor).length<=(k==='contact'?80:100));
+        ficha[k]=valor;
+      }
+    }
+    const cuerpo=JSON.stringify(ficha);
+    await cx.execute('UPDATE arm_solicitudes SET ficha=? WHERE pedido_id=?',[cuerpo,d.pedido_id]);
+    // Si faltaba la provincia en un prospecto anterior sólo se completa
+    // el valor vacío. El control posterior comprueba la relación exacta.
+    await cx.execute('UPDATE prospectos SET provincia_id=? WHERE id=? AND provincia_id IS NULL AND vendedor_id=? AND convertido=1',
+      [ficha.provincia_id,crm_id,vendedor_id]);
+    await cx.execute('UPDATE clientes SET nombre=?,apellido=?,contacto=?,domicilio=?,localidad_id=?,condicion_iva_id=? WHERE id=? AND habilitado=0',
+      [ficha.nombre,ficha.apellido,ficha.contact,ficha.address,ficha.localidad_id,ficha.condicion_iva_id,cliente_id]);
+    await cx.execute('CALL arm158_comprobar(?,?,?,?,?)',[cuerpo,cliente_id,vendedor_id,crm_id,prospecto_id]);
+    const [[actual]]=await cx.execute('SELECT pedido_id,revision,huella FROM arm_revision WHERE pedido_id=?',[d.pedido_id]);
+    return actual;
+  });
 }
 async function listar(cx,d){
   return consulta(cx,d,async()=>(await cx.query('SELECT pedido_id,revision,huella,estado FROM arm_pendientes ORDER BY pedido_id'))[0]);
@@ -140,5 +190,5 @@ async function main(){
   try{process.stdout.write(JSON.stringify(await command(cx,input),null,2)+'\n')}
   finally{await cx.end()}
 }
-module.exports={instalarBloqueo,validar,listar,ver};
+module.exports={instalarBloqueo,validar,listar,ver,corregir};
 if(require.main===module)main().catch(()=>{console.error('No se pudo confirmar el resultado del ensayo. Revisar la solicitud y el rol.');process.exitCode=1});

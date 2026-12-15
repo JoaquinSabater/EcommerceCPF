@@ -37,7 +37,7 @@ function flags(front, back) {
 const root = modules['../middleware'] = load('middleware.ts');
 const active = load('src/middleware.ts');
 assert.deepEqual(active.config.matcher, ['/invitado', '/invitado/seleccion', '/api/invitado/seleccion',
-  '/api/invitado/arm', '/api/invitado/productos',
+  '/api/invitado/arm', '/api/invitado/productos', '/api/invitado/catalogos',
   '/api/invitado/revisar', '/api/invitado/confirmar']);
 function request(url, method = 'GET', cookie = '') {
   const req = new server.NextRequest(base + url, { method, headers: { cookie, 'user-agent': 'QA local' } });
@@ -73,7 +73,19 @@ async function http() {
     assert.equal(entry.headers.get('referrer-policy'),'no-referrer');
     assert.equal(request(route,method==='GET'?'POST':'GET').status,405);
   }
+  const masters='/api/invitado/catalogos';
+  for(const [front,back,profile,pending,wa] of [['1','1','0','1','1'],['1','1','1','0','1'],['1','1','1','1','0'],['0','1','1','1','1'],['1','0','1','1','1']]){
+    flags(front,back);
+    Object.assign(env,{GUEST_WHATSAPP_V155:wa,GUEST_PROFILE_V1510:profile,GUEST_PENDING_V158:pending});
+    assert.equal(request(masters,'GET',auth).status,404);
+  }
+  flags('1','1');
+  through(request(masters+'?provincia_id=101'));
+  for(const method of ['POST','PUT','DELETE','HEAD'])assert.equal(request(masters,method).status,405);
+  delete env.GUEST_PENDING_V158;
+  delete env.GUEST_PROFILE_V1510;
   delete env.GUEST_WHATSAPP_V155;
+  console.log('PASS · La consulta de padrones requiere activación y sólo acepta GET.');
   console.log('PASS · Las tres rutas de selección exigen activación explícita y el método previsto.');
   flags('1', '1');
   for (const page of ['/public', '/public/carrito']) {

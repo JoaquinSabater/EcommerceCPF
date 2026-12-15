@@ -26,7 +26,7 @@ CREATE TABLE promociones (
 CREATE TABLE vendedores (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB;
 -- El ERP aporta esta estructura. El instalador de la tienda sólo la consulta.
 CREATE TABLE pedidos (
-  id INT NOT NULL PRIMARY KEY,cliente_id INT NOT NULL,remito_id INT,
+  id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,cliente_id INT NOT NULL,remito_id INT,estado VARCHAR(32) NULL,
   vendedor_id INT NOT NULL DEFAULT 1,armador_id INT,controlador_id INT,consolidado_id INT,fecha_creacion DATETIME
 ) ENGINE=InnoDB;
 CREATE TABLE remitos (
