@@ -10,6 +10,7 @@ export type State={
   signup:boolean;edited:boolean;issued:string;generation:number;expires:number;until:number;
   // Marca persistente para no degradar un borrador del piloto al flujo anterior.
   arm?:{prospectId:number;authId?:number};
+  pendingId?:number;
   otp?:{digest:string;until:number;attempts:number};revoked?:boolean;
 };
 export type Draft={serie:string;titular:string;enlace:string;state:State};
@@ -72,6 +73,7 @@ export async function findDraft(cx:ReadDB,field:'serie'|'enlace',value:string):P
   const {serie,titular,enlace,estado}=rows[0];
   const state:State=typeof estado==='string'?JSON.parse(estado):estado;
   check(ref32(serie)&&ref32(titular)&&ref64(enlace)&&ref32(state.intent)&&valid(state.version)&&valid(state.revision),'CHECK',409);
+  if(state.pendingId!==undefined)check(valid(state.pendingId)&&state.arm&&state.accountId===null&&state.signup,'CHECK',409);
   if(state.arm!==undefined)check(state.arm&&valid(state.arm.prospectId)&&
     (state.accountId===null?state.arm.authId===undefined:valid(state.arm.authId)),'CHECK',409);
   state.items=parseItems(state.items,250);
@@ -87,6 +89,14 @@ export function live(d:Draft|null):asserts d is Draft{
   check(d&&!d.state.revoked&&d.state.expires>Date.now()&&d.state.until>Date.now(),'GONE',404);
 }
 export async function receipt(cx:ReadDB,state:State){
+  if(state.pendingId){
+    const [saved]=await cx.execute<RowDataPacket[]>(
+      'SELECT s.pedido_id FROM arm_solicitudes s JOIN carrito_invitado_acuses a ON a.cart_id=UNHEX(s.intento) '+
+      'AND s.pedido_id=a.pedido_id AND s.cliente_id=a.cliente_id AND a.huella=UNHEX(s.huella) '+
+      "WHERE s.intento=? AND s.pedido_id=? AND s.prospecto_id=? AND s.canal='whatsapp' FOR SHARE",
+      [state.intent,state.pendingId,state.arm!.prospectId]);
+    check(saved.length===1,'CHECK',409);return state.pendingId;
+  }
   const [rows]=await cx.execute<RowDataPacket[]>(
     'SELECT cliente_id,pedido_id FROM carrito_invitado_acuses WHERE cart_id=UNHEX(?) FOR SHARE',[state.intent]);
   if(!rows.length)return undefined;

@@ -5,17 +5,21 @@ import {catalogIndex} from './catalogIndex';
 import {buscar,classify,type Query,type SearchItem} from './catalogSearch';
 
 type DB=Pick<Pool,'execute'>;
-type PageRequest=Query & {cursor?:string; seleccion:string[]};
+type PageRequest=Query & {cursor?:string; seleccion:string[]; diseno?:string};
+const designsEnabled=()=>process.env.NEXT_PUBLIC_GUEST_DESIGNS_V158==='1';
 const pageSize=24;
 export function parseSearch(input:unknown):PageRequest|null {
   if(!input||typeof input!=='object'||Array.isArray(input))return null;
   const v=input as Record<string,unknown>;
   const allowed=['q','tipo','marca','modelo','familia','cursor','seleccion'];
+  if(designsEnabled())allowed.push('diseno');
   if(Object.keys(v).some(k=>!allowed.includes(k)) || typeof v.q!=='string')return null;
   for(const k of allowed.slice(0,5)){
     const value=v[k];
     if(value!==undefined && (typeof value!=='string'||value.length>(k==='familia'?255:120)||/[\u0000-\u001f]/.test(value)))return null;
   }
+  if(v.diseno!==undefined&&(typeof v.diseno!=='string'||!/^[a-f0-9]{32}$/.test(v.diseno)||
+    typeof v.familia!=='string'||!v.familia.trim()))return null;
   if(v.cursor!==undefined && (typeof v.cursor!=='string'||!/^[a-f0-9]{64}\.[A-Z0-9]{7,30}$/.test(v.cursor)))return null;
   if(v.seleccion===undefined)v.seleccion=[];
   if(!Array.isArray(v.seleccion)||v.seleccion.length>250||!v.seleccion.every(isGuestSku)||new Set(v.seleccion).size!==v.seleccion.length)return null;
@@ -29,7 +33,7 @@ const hash=(data:unknown)=>createHash('sha256').update(JSON.stringify(data)).dig
 // permisos ni stock. Cualquier cambio de precio, texto, foto o visibilidad
 // invalida la proyección masiva. Cada consulta vuelve a verificar las fuentes.
 type List=Awaited<ReturnType<typeof activeList>>;
-function projectRows(rows:RowDataPacket[],list:List,priced:boolean,withSheets:boolean){
+function projectRows(rows:RowDataPacket[],list:List,priced:boolean,identify:boolean){
   const itemOf=new Map<string,number>();
   const index=new Map<string,GuestProduct>();
   const seen=new Set<string>();
@@ -41,7 +45,7 @@ function projectRows(rows:RowDataPacket[],list:List,priced:boolean,withSheets:bo
     const product=project(r,priced);
     if(product){
       index.set(product.sku,product);
-      if(withSheets)itemOf.set(product.sku,Number(r.item_id));
+      if(identify)itemOf.set(product.sku,Number(r.item_id));
     }
   }
   const all=[...index.values()];
@@ -60,10 +64,11 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
   if(rows.length>10000)throw Error('Revisar volumen de catálogo');
   const withSheets=process.env.GUEST_ERP_SHEETS==='1';
   const withGallery=withSheets&&process.env.GUEST_GALLERY_V153==='1';
-  const key=reuse?hash([list.tag,priced,withSheets,withGallery,rows]):'';
+  const withDesigns=designsEnabled();
+  const key=reuse?hash([list.tag,priced,withSheets,withGallery,withDesigns,rows]):'';
   const priorPage=reuse?cache.get(db):undefined;
   const cached=priorPage?.key===key?priorPage:undefined;
-  const base=cached?.base??projectRows(rows,list,priced,withSheets);
+  const base=cached?.base??projectRows(rows,list,priced,withSheets||withDesigns);
   const {itemOf,all}=base;
   const sheets=withSheets?await (await import('./guestSheets')).readSheets(db,itemOf.values(),
     withGallery?(await import('./guestImages')).guestImages:undefined):null;
@@ -74,7 +79,7 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
   let snapshot=cached;
   if(!snapshot||snapshot.edition!==edition){
     const scope=sheets?[withGallery?'153':'152',edition,[...itemOf]]:edition;
-    const revision=hash(['151',list.tag,scope,priced,all]);
+    const revision=hash(['151',list.tag,withDesigns?['158',scope,[...itemOf]]:scope,priced,all]);
     const visible=withGallery?new Map<string,GuestProduct>():base.index;
     const candidates=all.map(p=>{
       const sheet=sheets?.entries.get(itemOf.get(p.sku)!);
@@ -88,12 +93,11 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
     if(reuse)cache.set(db,snapshot);
   }
   const {revision,candidates,visible:index,groups}=snapshot;
-  const mark=hash([revision,query.q,query.tipo,query.marca,query.modelo,query.familia]);
+  const filters=[revision,query.q,query.tipo,query.marca,query.modelo,query.familia];
+  if(query.diseno)filters.push(query.diseno);
+  const mark=hash(filters);
   const [prior,last]=query.cursor?.split('.')??[];
   if(prior&&prior!==mark)throw new StalePage();
-  const {productos,aclaracion}=buscar(candidates,query);
-  const start=last?productos.findIndex(p=>p.sku===last)+1:0;
-  if(last&&!start)throw new StalePage();
   const stock=new Map<string,boolean>();
   async function check(keys:string[]){
     const ids=keys.filter(k=>!stock.has(k)&&index.has(k));
@@ -105,6 +109,15 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
       if(p)stock.set(p.sku,Number(row.libre)>=p.step);
     }
   }
+  // La lista de diseños se compone en el servidor a partir de la misma
+  // edición publicada y la disponibilidad real, antes de paginar los modelos.
+  const strip=withDesigns&&query.familia?
+    await (await import('./guestDesigns')).guestDesigns(index,itemOf,query.familia,stock,check):undefined;
+  const scope=strip?candidates.filter(p=>p.category===query.familia&&
+    (!query.diseno||strip.keys.get(itemOf.get(p.sku)!)===query.diseno)):query.diseno?[]:candidates;
+  const {productos,aclaracion}=buscar(scope,query);
+  const start=last?productos.findIndex(p=>p.sku===last)+1:0;
+  if(last&&!start)throw new StalePage();
   const found:GuestProduct[]=[];
   // Un lote pequeño en el caso normal. Si casi todo está agotado, ampliar
   // progresivamente el lote sin hacer una consulta por referencia.
@@ -120,7 +133,8 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
   const products=found.slice(0,pageSize).map(p=>({...p}));
   const next=found.length>pageSize?mark+'.'+products[pageSize-1].sku:null;
   if(Date.now()>=list.until)throw Error('Publicación vencida');
-  const result={revision,products,next,aclaracion,picks,groups:groups.slice()};
+  const result={revision,products,next,aclaracion,picks,groups:groups.slice(),
+    ...(strip?{designs:strip.options}:{})};
   if(!sheets||!withGallery)return result;
   // Solo el contenido de las tarjetas visibles, una vez por ítem en la página.
   // Los sinónimos y todas las referencias internas quedan en el servidor.

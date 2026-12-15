@@ -6,7 +6,9 @@ const source=path.resolve(__dirname,'../../..');
 if (!process.env.MYSQL_TEST_HOME && !process.argv.includes('--compilar')) throw Error('Falta MYSQL_TEST_HOME');
 if (fs.readdirSync(source).some(f=>f.startsWith('.env'))) throw Error('Usar un clon de ensayo limpio, sin archivos .env');
 const arm156=process.argv.includes('--arm156');
-const arm157=process.argv.includes('--arm157');
+const arm158=process.argv.includes('--arm158');
+const arm157=arm158||process.argv.includes('--arm157');
+if(arm158&&process.argv.includes('--arm157'))throw Error('Elegí un solo ensayo');
 if(arm156&&arm157)throw Error('Elegí --arm156 o --arm157 por separado');
 if((arm156||arm157)&&!process.argv.includes('--whatsapp'))throw Error('El ensayo ARM requiere --whatsapp');
 process.umask(0o077);
@@ -20,6 +22,8 @@ const env={PATH:process.env.PATH,HOME:tmp,TMPDIR:tmp,LANG:'C',TZ:'UTC',NODE_ENV:
   GUEST_ARM_V156:arm156||arm157?'1':'0',
   GUEST_ARM_WITHOUT_SELLER_V156:arm156?'1':'0',
   GUEST_ARM_TECHNICAL_V157:arm157?'1':'0',
+  GUEST_PENDING_V158:arm158?'1':'0',NEXT_PUBLIC_GUEST_PENDING_V158:arm158?'1':'0',
+  NEXT_PUBLIC_GUEST_DESIGNS_V158:arm158?'1':'0',
   ...(arm157?{GUEST_ARM_SELLER_ID_V157:'901'}:{}),
   GUEST_ERP_SHEETS:process.argv.includes('--fichas')?'1':'0',
   GUEST_GALLERY_V153:process.argv.includes('--galeria')?'1':'0',

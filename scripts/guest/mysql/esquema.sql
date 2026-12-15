@@ -1,6 +1,6 @@
 -- Carrito invitado · 1.0 · Dirección / Tecnología · 14/12/2026. Solo datos sintéticos.
 CREATE TABLE clientes (
-  id INT NOT NULL PRIMARY KEY,
+  id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
   habilitado TINYINT NOT NULL,
   razon_social VARCHAR(80) NOT NULL,
   Distribuidor TINYINT NOT NULL DEFAULT 0,

@@ -437,8 +437,21 @@ async function run({origin,account,password,pool,crearCuenta}){
     await post(desktop,{action:'open',ref:renew.url.split('#')[1]},404);
     assert.equal(await count(),1);assert.equal(errors,0);assert.equal(foreign,0);
     trace('Enlace vencido, renovación, recuperación del mismo acuse y revocación. Sin solicitudes a servicios externos.');
+    if(process.env.GUEST_PENDING_V158==='1'){
+      stage='pedido como invitado desde WhatsApp';
+      await require('../arm158/whatsapp.cjs').run({origin,pool,armPost,create,post,btn,capture});
+    }
+    if(process.env.NEXT_PUBLIC_GUEST_DESIGNS_V158==='1'){
+      stage='carrusel por diseño';
+      await require('../arm158/carrusel.cjs').run({page:await create(390),origin,pool});
+    }
+    if(process.env.GUEST_PENDING_V158==='1'){
+      stage='pedido como invitado desde tienda';
+      await require('../arm158/web.cjs').run({page:await create(390),origin,pool});
+    }
+    assert.equal(errors,0);assert.equal(foreign,0);
   }catch(err){
-    console.error('Etapa interrumpida',stage,err.name,(err.stack||'').split('\n').filter(l=>l.includes('ensayo.cjs:')).map(l=>l.split('ensayo.cjs:').pop().slice(0,10)));
+    console.error('Etapa interrumpida',stage,err.name,(err.stack||'').split('\n').map(l=>l.match(/(ensayo|web|whatsapp|carrusel)\.cjs:\d+:\d+/)?.[0]).filter(Boolean));
     if(err.message?.startsWith('ARM ')||err.message?.startsWith('Tienda '))console.error(err.message.split('\n')[0].slice(0,120));
     for(const p of pages)console.error('Pantalla de ensayo',await p.locator('body').innerText({timeout:1000}).then(s=>s.slice(0,245)).catch(()=>'-'));
     throw Error('Falló la prueba en '+stage);

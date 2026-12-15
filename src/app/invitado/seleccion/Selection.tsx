@@ -1,4 +1,6 @@
 'use client';
+import GuestCheckout from '../GuestCheckout';
+import {pendingNotice,pendingRequest} from '../pendingRequest';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {ArrowRight,ArrowUp,Check,CircleCheck,LockKeyhole,MessageCircle,Minus,Plus,Save,Trash2} from 'lucide-react';
@@ -33,6 +35,9 @@ const editable=(draft:Draft):Edit[]=>draft.items.map(row=>({...row,quantity:Stri
 
 export default function Selection(){
   const link=useRef('');
+  const [checkout,showCheckout]=useState(false);
+  const [pending,setPending]=useState(false);
+  const [stage,setStage]=useState<string>();
   const running=useRef(false);
   const summary=useRef<HTMLElement>(null);
   const [below,setBelow]=useState(false);
@@ -88,7 +93,7 @@ export default function Selection(){
         return;
       }
       if(Number.isSafeInteger(data.orderId)&&data.orderId>0){
-        clear();setOrder(data.orderId);return;
+        clear();setPending(data.pending===true);setStage(data.stage);setOrder(data.orderId);return;
       }
       if(action==='confirm')throw Error();
       if(action==='review'){
@@ -192,6 +197,13 @@ export default function Selection(){
     <button disabled={busy||dirty||!!blocked} className={styles.secondary}>Ingresar</button>
   </form>;
 
+  if(checkout&&draft?.digital&&!draft.account)return <GuestCheckout
+    request={body=>{
+      if(!link.current||location.hash!=='#'+link.current)throw Error('Selección vencida');
+      return pendingRequest({...body,ref:link.current,version:draft.version});
+    }}
+    onClose={()=>{showCheckout(false);void send('open')}}
+    onDone={(id,next)=>{clear();setNotice('');setAlert('');setPending(true);setStage(next);setOrder(id);showCheckout(false)}}/>;
   return <main className={styles.page}>
     <header><div className={styles.wrap}>
       <img alt="" src="/logo_orange_on_transparent.png" width={38} height={38}/>
@@ -201,8 +213,8 @@ export default function Selection(){
       {alert&&<p className={styles.alert} role="alert">{alert}</p>}
       {notice&&<p className={styles.success} role="status">{notice}</p>}
       {order?<section className={styles.center} role="status">
-        <CircleCheck size={44}/><h1>Pedido recibido · Nº {order}</h1>
-        <p>Registramos tu pedido preliminar. Todavía no se reservó mercadería ni se realizó un cobro.</p>
+        <CircleCheck size={44}/><h1>{pending?'Pedido preliminar':'Pedido recibido'} · Nº {order}</h1>
+        <p>{pending?pendingNotice(stage):'Registramos tu pedido preliminar. Todavía no se reservó mercadería ni se realizó un cobro.'}</p>
       </section>:view==='loading'?<p className={styles.center} role="status">Consultando tu selección…</p>:
       view==='closed'?<section className={styles.center}><LockKeyhole size={34}/><h1>Enlace no disponible</h1><p>{tips.GONE}</p></section>:
       view==='failed'?<button disabled={busy} className={styles.secondary} onClick={()=>send('open')}>Recargar selección</button>:
@@ -248,10 +260,14 @@ export default function Selection(){
               <button className={styles.primary} disabled={busy} onClick={()=>send('review',{version})}>Revisar pedido<ArrowRight size={18}/></button>
               <p>{differences.length?'Resolvé los cambios indicados para actualizar el importe.':'Al revisar, verificamos precios y disponibilidad. El envío se calcula aparte.'}</p>
             </>:<>
+              {draft.digital&&process.env.NEXT_PUBLIC_GUEST_PENDING_V158==='1'&&
+                <button className={styles.primary} disabled={busy} onClick={()=>showCheckout(true)}>Comprar como invitado</button>}
               {draft.signup?<p className={styles.success} role="status">{draft.digital
                 ?'Alta solicitada. Conservamos tu selección mientras verificamos tus datos. Cuando tu cuenta esté habilitada, ingresá para revisar y confirmar el pedido.'
                 :'Alta solicitada. Cuando te habiliten, ingresá con tu cuenta.'}</p>:<>
-                <p>Para confirmar necesitás una cuenta habilitada. Pedir el alta conserva tu selección.</p>
+                <p>{draft.digital&&process.env.NEXT_PUBLIC_GUEST_PENDING_V158==='1'
+                  ?'Podés dejar el pedido pendiente de aprobación o solicitar solo el alta.'
+                  :'Para confirmar necesitás una cuenta habilitada. Pedir el alta conserva tu selección.'}</p>
                 <button className={styles.primary} disabled={busy} onClick={()=>send('signup',{version})}>Solicitar alta</button>
               </>}
               {access}

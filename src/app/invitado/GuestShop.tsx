@@ -1,9 +1,12 @@
 'use client';
+import GuestCheckout from './GuestCheckout';
+import {pendingNotice,pendingRequest} from './pendingRequest';
 import {useState,useMemo,useEffect,useRef} from 'react';
 import {Check,ChevronRight,Expand,LockKeyhole,Minus,Package,Plus,Search,ShoppingBag,Trash2,X} from 'lucide-react';
 import type {GuestProduct} from '@/lib/guestCatalog';
 import type {GuestDifference} from '@/lib/guestDifferences';
 import GuestGallery from './GuestGallery';
+import GuestDesigns from './GuestDesigns';
 import {useGuestResults} from './useGuestResults';
 import styles from './guest.module.css';
 
@@ -63,6 +66,11 @@ const errors:Record<string,string>={
 };
 export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestProduct[];smart?:boolean;compare?:boolean}){
   const key=demo?'cpf.demo.v1':'cpf.invitado.v1';
+  const guestMode=!demo&&process.env.NEXT_PUBLIC_GUEST_PENDING_V158==='1';
+  const [guestForm,checkout]=useState(false);
+  const [guestOrder,markGuest]=useState(false);
+  const [stage,setStage]=useState<string>();
+  const recovery=key+'.guest';
   const [legacy,products]=useState<GuestProduct[]>([]);
   const [legacyLoad,status]=useState<'loading'|'loaded'|'failed'>('loading');
   const [retry,reload]=useState(0);
@@ -70,6 +78,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const [,version]=useState(0);
   const [filter,search]=useState('');
   const [subcategory,choose]=useState('');
+  const [design,setDesign]=useState('');
   const [kind,setKind]=useState('');
   const [undo,setUndo]=useState<Line[]|null>(null);
   const [page,limit]=useState(24);
@@ -92,6 +101,15 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     try{
       const saved=readCart(key);
       store(saved??fresh());
+      const previous=guestMode?sessionStorage.getItem(recovery):null;
+      if(previous&&(!saved||saved.cartId===previous)&&/^[0-9a-f]{32}$/.test(previous)){
+        open(true);wait(true);locked.current=true;
+        void pendingRequest({source:'web',cartId:previous,items:[],action:'guestStatus'}).then(d=>{
+          if(Number.isSafeInteger(d.orderId)&&d.orderId>0)guestDone(d.orderId,d.stage);
+          else sessionStorage.removeItem(recovery);
+        }).catch(()=>say('No pudimos verificar el último envío. Consultanos antes de repetir el pedido.'))
+          .finally(()=>{wait(false);locked.current=false});
+      }
       if(!saved) sessionStorage.removeItem(key);
       if(saved && sessionStorage.getItem(key+'.pending')===saved.cartId){
         setRecheck(true);open(true);
@@ -102,9 +120,10 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     function returned(event:PageTransitionEvent){if(event.persisted) location.reload()}
     window.addEventListener('pageshow',returned);
     return ()=>window.removeEventListener('pageshow',returned);
-  },[key]);
+  },[key,guestMode,recovery]);
   const advanced=smart&&!demo;
-  const result=useGuestResults(advanced,cart,filter,subcategory,kind,retry);
+  const designs=advanced&&process.env.NEXT_PUBLIC_GUEST_DESIGNS_V158==='1';
+  const result=useGuestResults(advanced,cart,filter,subcategory,kind,retry,designs?design:'');
   const load=advanced?result.load:legacyLoad;
   const catalog=advanced?result.all:legacy;
   useEffect(()=>{
@@ -147,7 +166,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   },[catalog,subcategory,filter,advanced]);
   const groups=advanced?result.groups:legacyGroups;
   const filtered=advanced?result.rows:legacyFiltered;
-  const resetFilters=()=>{choose('');search('');setKind('');limit(24)};
+  const resetFilters=()=>{choose('');search('');setKind('');setDesign('');limit(24)};
   const lines=cart?.items??[];
   const chosen=item?lines.find(l=>l.sku===item.sku)?.cantidad:undefined;
   const units=lines.reduce((sum,line)=>sum+line.cantidad,0);
@@ -180,7 +199,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     if(cantidad) items=items.length===lines.length?[...items,{sku,cantidad}]:lines.map(l=>l.sku===sku?{sku,cantidad}:l);
     if(items.length>250){invalid('El carrito admite hasta 250 artículos distintos.');return}
     if(advanced)setUndo(lines);
-    say('');done(null);save({...fresh(),items},sku);
+    say('');markGuest(false);done(null);save({...fresh(),items},sku);
   }
   async function submit(action:'revisar'|'confirmar',simLogin=false) {
     // Al recuperar un envío, la revisión autenticada puede llegar antes del catálogo.
@@ -292,6 +311,17 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const frozen=busy||!!review||uncertain||recheck||refreshing;
   const priceSummary=review?money(review.totalCents):advanced&&(cannotReview||(issues.length>0&&refreshing))?'A verificar':priced?money(amount):'Al ingresar';
   const count=units.toLocaleString('es-AR')+(units===1?' unidad':' unidades');
+  function guestDone(id:number,next?:string){
+    setStage(next);
+    markGuest(true);done(id);preview(null);setUndo(null);save(fresh());say('');checkout(false);open(true);
+  }
+  if(guestMode&&guestForm&&cart)return <GuestCheckout
+    request={async body=>{
+      if(cart.until<=Date.now()&&body.action!=='guestStatus')throw Object.assign(Error(),{code:'EXPIRED'});
+      if(body.action==='guestConfirm')sessionStorage.setItem(recovery,cart.cartId);
+      return pendingRequest({...body,source:'web',cartId:cart.cartId,items:cart.items});
+    }}
+    onDone={guestDone} onClose={()=>{checkout(false);open(true)}}/>;
   return <main className={styles.shop} data-paged={advanced?'yes':'no'}>
     {demo&&<div className="demo">Demostración · Datos de prueba · Sin conexión a la tienda</div>}
     <header><div className="wrap top">
@@ -302,10 +332,12 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     <div className="wrap layout">
       <section className="browse" inert={drawer && typeof window!=='undefined' && window.matchMedia('(max-width: 900px)').matches}>
         <h1>Armá tu pedido</h1>
-        <p>Primera compra desde USD 200 en mercadería. Solo necesitás una cuenta habilitada para confirmar.</p>
+        <p>Primera compra desde USD 200 en mercadería. {guestMode?'Podés enviar tu pedido como invitado.':'Solo necesitás una cuenta habilitada para confirmar.'}</p>
         <label className="search"><Search size={21}/><input type="search" placeholder="Buscar por producto, marca, modelo o código" aria-label="Buscar artículos"
           maxLength={120} value={filter} onChange={e=>{search(e.target.value);setKind('');limit(24)}}/></label>
-        <div className="filters" role="group" aria-label="Filtrar por subcategoría">{['',...groups].map(g=><button key={g} aria-pressed={subcategory===g} onClick={()=>{choose(g);setKind('');limit(24)}}>{g||'Todos'}</button>)}</div>
+        <div className="filters" role="group" aria-label="Filtrar por subcategoría">{['',...groups].map(g=><button key={g} aria-pressed={subcategory===g} onClick={()=>{choose(g);setDesign('');setKind('');limit(24)}}>{g||'Todos'}</button>)}</div>
+        {designs&&subcategory&&<GuestDesigns key={subcategory} options={result.designs}
+          value={design} onChange={setDesign} pending={load!=='loaded'}/>}
         {advanced&&result.options.length>0&&<div className="clarify">
           <strong>¿Qué querés proteger?</strong>
           <div className="filters">{result.options.map(k=><button key={k} onClick={()=>setKind(k)}>{k==='camara'?'Cámara':k==='pantalla'?'Pantalla':'Funda'}</button>)}</div>
@@ -344,9 +376,9 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         {advanced&&undo&&!frozen&&<button className="link" onClick={()=>{if(locked.current)return;save({...fresh(),items:undo});setUndo(null);say('');reload(n=>n+1)}}>Deshacer último cambio</button>}
         {notice&&<div className="notice" role="alert">{notice}</div>}
         {(uncertain||recheck)&&!demo&&<a className="link" href="/admin/pedidos">Consultar Mis pedidos</a>}
-        {order?<div className="empty" role="status"><Check size={33}/><h3>{demo?'Prueba completada':'Pedido recibido · Nº '+order}</h3>
-          <p>{demo?'No se envió ningún pedido.':'Registramos tu pedido preliminar para su procesamiento.'}</p>
-          <button className="link" onClick={()=>{done(null);open(false)}}>Volver a la tienda</button></div>:
+        {order?<div className="empty" role="status"><Check size={33}/><h3>{demo?'Prueba completada':(guestOrder?'Pedido preliminar · Nº ':'Pedido recibido · Nº ')+order}</h3>
+          <p>{demo?'No se envió ningún pedido.':guestOrder?pendingNotice(stage):'Registramos tu pedido preliminar para su procesamiento.'}</p>
+          <button className="link" onClick={()=>{if(guestOrder)sessionStorage.removeItem(recovery);markGuest(false);done(null);open(false)}}>Volver a la tienda</button></div>:
         !units?<div className="empty"><ShoppingBag size={35}/><h3>Tu carrito está vacío</h3><p>Agregá un artículo para empezar.</p></div>:
         <>
           <div className="summary" aria-live="polite">{lines.length} {lines.length===1?'artículo':'artículos'} · {count}</div>
@@ -379,8 +411,9 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
               <button className="action" onClick={()=>submit('revisar',true)}>Simular ingreso habilitado</button>
               <button className="edit" onClick={()=>{login(false);open(false)}}>Seguir eligiendo</button></>:
             <><p>Precios con IVA incluido. Envío aparte. Agregar productos no reserva stock.</p>
+              {guestMode&&<button className="action" disabled={frozen||cannotReview||!local} onClick={()=>checkout(true)}>Comprar como invitado</button>}
               <button className="action" disabled={busy||uncertain||cannotReview||refreshing} onClick={()=>submit('revisar')}>
-                {busy?'Revisando…':'Revisar para confirmar'}<ChevronRight size={19}/></button>
+                {busy?'Revisando…':guestMode?'Ya tengo cuenta':'Revisar para confirmar'}<ChevronRight size={19}/></button>
               <div className="privacy"><LockKeyhole size={14}/>Guardado en esta pestaña hasta 24 h.</div>
               <button className="edit" disabled={busy||uncertain} onClick={()=>{if(advanced)setUndo(lines);save(fresh());say('');login(false)}}>Vaciar carrito</button></>}
         </>}

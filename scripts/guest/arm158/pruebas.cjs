@@ -1,0 +1,33 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {randomBytes}=require('node:crypto');
+const ref=()=>randomBytes(16).toString('hex');
+module.exports=async(pool,load)=>{
+  await require('./pruebas-bloqueo.cjs')(pool,load);
+  const {pendingCheckout}=load('@/lib/guestPending'),{transaction}=load('@/lib/waDraft');
+  const key=ref();
+  const profile={business:'Ensayo de concurrencia',cuit:'30-00000330-8',contact:'Mayorista de prueba',phone:'1100000330',
+    email:'prueba330@example.invalid',address:'Calle de prueba 123',city:'Ciudad de ensayo',province:'Buenos Aires',zip:'8000'};
+  const cart={subject:ref(),attempt:ref(),items:[{sku:'TEST0003',cantidad:100}]};
+  const run=(body,v=cart)=>transaction(pool,cx=>pendingCheckout(cx,key,v,body));
+  const review={action:'guestReview',profile};
+  const {proof,expires}=await run(review);
+  const confirm={action:'guestConfirm',profile,proof,expires,accepted:true};
+  await assert.rejects(run({...confirm,accepted:false}),{code:'INVALID'});
+  await assert.rejects(run({...confirm,profile:{...profile,city:'Otro destino'}}),{code:'CHANGED'});
+  await assert.rejects(run(confirm,{...cart,items:[{sku:'TEST0003',cantidad:101}]}),{code:'CHANGED'});
+  await assert.rejects(run({...confirm,expires:Date.now()-100}),{code:'EXPIRED'});
+  await assert.rejects(run(review,{...cart,items:[...cart.items,...cart.items]}),{code:'INVALID'});
+  const [a,b,...extra]=await Promise.all(Array.from({length:5},()=>run(confirm)));
+  assert.equal(a.orderId,b.orderId);
+  assert(extra.every(x=>x.orderId===a.orderId));
+  assert.equal([a,b,...extra].filter(x=>!x.recovered).length,1);
+  assert.equal((await run({action:'guestStatus'})).orderId,a.orderId);
+  await assert.rejects(run({action:'guestStatus'},{...cart,subject:ref()}),{code:'CHECK'});
+  const duplicate={...cart,subject:ref(),attempt:ref()};
+  const other=await run(review,duplicate);
+  await assert.rejects(run({...confirm,proof:other.proof,expires:other.expires},duplicate),{code:'ACCOUNT'});
+  const [n]=await pool.execute('SELECT COUNT(*) n FROM arm_solicitudes WHERE intento=?',[cart.attempt]);
+  assert.equal(n[0].n,1);
+  console.log('PASS · Datos, destino, productos y vencimiento vinculados a la confirmación. Cinco envíos concurrentes, un acuse, rechazo de duplicado por otra sesión.');
+};

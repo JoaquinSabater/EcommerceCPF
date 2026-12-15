@@ -1,0 +1,32 @@
+.panel{min-width:0;margin:7px 0 0;max-width:100%}
+.heading{display:flex;align-items:center;gap:14px;min-height:38px}
+.heading strong{font-size:16px;color:var(--ink);letter-spacing:-.35px}
+.heading .clear{font-size:13px;color:#903807;text-decoration:underline;text-underline-offset:3px;min-height:36px}
+.arrows{display:flex;gap:7px;margin-left:auto}
+.arrows button{background:white;border:1px solid #d2dbe4;border-radius:50%;width:36px;height:36px}
+.arrows button:not(:disabled):hover{background:#ffece1;border-color:#ed925f}
+.track{display:flex;align-items:flex-start;overflow-x:auto;overscroll-behavior-inline:contain;scroll-snap-type:x proximity;
+  scroll-padding-inline:5px;scrollbar-width:thin;scrollbar-color:#c4cfda transparent;gap:10px;
+  padding:5px 5px 9px;margin:0 -5px}
+.track button{flex-direction:column;justify-content:flex-start;align-items:stretch;flex:0 0 94px;min-width:0;border-radius:13px;
+  color:var(--ink);scroll-snap-align:start;padding:0;scroll-margin-inline:1px;gap:6px}
+.picture{position:relative;display:grid;place-items:center;width:100%;height:80px;padding:5px;
+  color:#698095;border-radius:13px;border:1px solid #d6dfe8;background:white}
+.picture img{display:block;width:100%;height:68px;max-width:100%;object-fit:contain;border-radius:8px}
+.track button:hover .picture{border-color:#99acbe}
+.track button[aria-pressed=true]{color:#953509}
+.track button[aria-pressed=true] .picture{color:#b4400b;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.tick{display:grid;place-items:center;position:absolute;right:4px;top:4px;width:21px;height:21px;
+  border-radius:50%;background:#aa3c05;color:white;border:1px solid white}
+.name{width:100%;font-size:13px;line-height:1.22;text-align:center;overflow-wrap:anywhere;display:-webkit-box;
+  -webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.panel p{color:var(--muted);font-size:14px}
+@media(max-width:600px){
+  .heading{min-height:41px}
+  .arrows button{height:40px;width:40px}
+  .track{gap:9px}
+  .track button{flex-basis:82px}
+  .picture{height:72px}
+  .picture img{height:60px}
+}
+@media(prefers-reduced-motion:no-preference){.track{scroll-behavior:smooth}}

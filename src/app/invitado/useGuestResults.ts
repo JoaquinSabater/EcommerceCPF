@@ -1,27 +1,30 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import type {GuestProduct} from '@/lib/guestCatalog';
+import type {DesignOption} from '@/lib/guestDesigns';
 
 type Page = {
   products: (GuestProduct & {detail?:number})[];
   details?: Pick<GuestProduct,'commercial'|'images'>[];
   picks: GuestProduct[]; next: string|null;
   revision: string; groups: string[]; aclaracion: string[];
+  designs?:DesignOption[];
 };
 type Result={
   load:'loading'|'loaded'|'failed'; revision:string; rows:GuestProduct[]; all:GuestProduct[];
   groups:string[]; options:string[]; more:string|null; updated:boolean; key:string;
+  family:string; designs:DesignOption[];
 };
-const empty:Result={load:'loading',revision:'',rows:[],all:[],groups:[],options:[],more:null,updated:false,key:''};
+const empty:Result={load:'loading',revision:'',rows:[],all:[],groups:[],options:[],more:null,updated:false,key:'',family:'',designs:[]};
 
 export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|null,
-  q:string, familia:string, tipo:string, retry:number){
+  q:string, familia:string, tipo:string, retry:number,diseno=''){
   const [result,set]=useState<Result>(empty);
   const [request,begin]=useState<{key:string;cursor:string}|null>(null);
   const selection=useRef<string[]>([]);
   useEffect(()=>{selection.current=cart?.items.map(l=>l.sku)??[]},[cart]);
   const ready=!!cart;
-  const key=JSON.stringify([q,familia,tipo,retry]);
+  const key=JSON.stringify([q,familia,tipo,retry,diseno]);
   const cursor=request?.key===key?request.cursor:null;
   useEffect(()=>{
     if(!enabled||!ready)return;
@@ -32,7 +35,7 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
       const requested=selection.current;
       const r=await fetch('/api/invitado/productos',{
         method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({q,familia,tipo,cursor:pointer??undefined,seleccion:requested}),
+        body:JSON.stringify({q,familia,tipo,diseno:diseno||undefined,cursor:pointer??undefined,seleccion:requested}),
         signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(20000)])
       });
       if(!current())return;
@@ -62,6 +65,7 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
         if(all.size!==rows.length)return {...prev,load:'failed',more:null};
         for(const p of page.picks)if(!all.has(p.sku))all.set(p.sku,p);
         return {key,load:'loaded',rows,all:[...all.values()],revision:page.revision,
+          family:familia,designs:page.designs??[],
           groups:page.groups,options:page.aclaracion,more:page.next,updated:refreshed};
       });
     }
@@ -69,11 +73,11 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
       if(current())set(prev=>({...prev,load:'failed',more:null}));
     }),q&&!cursor?180:0);
     return ()=>{ctrl.abort();clearTimeout(timer)};
-  },[enabled,ready,q,familia,tipo,key,cursor]);
+  },[enabled,ready,q,familia,tipo,key,cursor,diseno]);
   // El cursor de una búsqueda anterior no vale al volver al mismo texto.
   useEffect(()=>{begin(prev=>prev?.key===key?prev:null)},[key]);
   function next(){
     if(result.more&&result.key===key)begin({key,cursor:result.more});
   }
-  return {...result,next};
+  return {...result,designs:result.family===familia&&result.load!=='failed'?result.designs:[],next};
 }

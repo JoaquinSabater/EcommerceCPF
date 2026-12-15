@@ -1,4 +1,5 @@
-// 1.5.7 · Puente de ensayo. Sólo acepta una base local sin red y activación explícita.
+// 1.5.8 · Puente de ensayo. Sólo acepta una base local sin red y activación explícita.
+import {guestStage,pendingCheckout,requirePending} from './guestPending';
 import {armSeller} from './armMode';
 import {createHmac,randomInt} from 'node:crypto';
 import {NextRequest,NextResponse} from 'next/server';
@@ -205,6 +206,7 @@ export async function armSelection(req:NextRequest){
         return reply({code,expires:s.otp.until});
       }
       check(action==='bind'&&valid(accountId));
+      check(!s.pendingId,'USED',409);
       check(s.signup&&(!s.accountId||s.accountId===accountId),'ACCOUNT',403);
       if(s.arm){
         const orderId=await receipt(cx,s);
@@ -246,8 +248,9 @@ async function authenticate(req:NextRequest,b:Payload){
   check(result.ok&&valid(user?.id)&&!user.isAdmin,'LOGIN',401);
   return Number(user.id);
 }
-function view(s:State,orderId?:number){
+function view(s:State,orderId?:number,stage?:string){
   return reply({revision:s.revision,version:s.version,account:s.accountId!==null,signup:s.signup,items:s.items,orderId,
+    pending:s.pendingId?true:undefined,stage,
     digital:s.arm?true:undefined});
 }
 async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
@@ -278,15 +281,43 @@ async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
   s.edited=true;s.intent=intent();s.until=Date.now()+7*DAY;s.version++;
 }
 
+const guestFields:Record<string,string[]>={guestReview:['profile'],guestConfirm:['profile','expires','proof','accepted'],guestStatus:[]};
+
+// El identificador del carrito por sí solo nunca permite recuperar un pedido.
+// Cada navegador aporta además una sesión firmada sin datos de la ficha.
+async function webGuest(req:NextRequest,key:string,b:Payload){
+  requirePending();
+  check(!req.cookies.has('auth_token')&&!req.cookies.has('auth_user')&&!req.cookies.has('prospecto_token'),'ACCOUNT',403);
+  const {action,cartId}=b;
+  check(typeof action==='string'&&Object.hasOwn(guestFields,action)&&ref32(cartId));
+  shape(b,['source','action','cartId','items',...guestFields[action]]);
+  const name='__Secure-cpf-web-guest';
+  const [id,end,proof]=(req.cookies.get(name)?.value||'').split('.');
+  const signed=ref32(id)&&/^\d{13}$/.test(end)&&Number(end)>Date.now()&&same(proof,mac(key,'web/session',id,end));
+  check(signed||action==='guestReview','LOGIN',401);
+  const subject=signed?id:intent();
+  const attempt=mac(key,'web/intent',subject,cartId).slice(0,32);
+  const result=await transaction(db,cx=>pendingCheckout(cx,key,{subject,attempt,items:b.items},b));
+  const res=reply(result);
+  if(!signed){
+    const until=String(Date.now()+DAY);
+    res.cookies.set(name,subject+'.'+until+'.'+mac(key,'web/session',subject,until),{
+      secure:true,httpOnly:true,sameSite:'strict',path:'/api/invitado/seleccion',expires:new Date(Number(until))});
+  }
+  return res;
+}
 export async function customerSelection(req:NextRequest){
   try{
     const {origin,key}=settings();
     check(req.headers.get('origin')===origin&&(!req.headers.has('sec-fetch-site')||req.headers.get('sec-fetch-site')==='same-origin'),'ORIGIN',403);
     const b=parse(await raw(req));
+    if(b.source==='web')return await webGuest(req,key,b);
     const {ref,action}=b;
     check(ref64(ref)&&typeof action==='string');
     const fields:Record<string,string[]>={open:[],verify:['code'],login:['cuil','password'],signup:['version'],
       save:['version','items'],review:['version'],confirm:['version','expires','proof']};
+    const pending=Object.hasOwn(guestFields,action);
+    if(pending)fields[action]=['version',...guestFields[action]];
     check(Object.hasOwn(fields,action));
     shape(b,['action','ref',...fields[action]]);
     check(!req.cookies.has('prospecto_token'),'ACCOUNT',403);
@@ -314,10 +345,25 @@ export async function customerSelection(req:NextRequest){
         }
         delete s.otp;
         await persist(cx,d);
-        return session(key,d,view(s));
+        return session(key,d,view(s,await receipt(cx,s),s.pendingId?await guestStage(cx,s.pendingId,s.intent):undefined));
       }
       check(loginId||current.user||established(req,key,d),'LOGIN',401);
+      if(pending){
+        check(s.arm&&s.accountId===null&&!current.user,'ACCOUNT',403);
+        check(b.version===s.version,'STALE',409);
+        const result=await pendingCheckout(cx,key,{draft:d,subject:d.titular,attempt:s.intent,
+          items:s.items.map(({sku,cantidad})=>({sku,cantidad}))},b);
+        if('orderId' in result&&valid(result.orderId)&&!s.pendingId){
+          s.signup=true;s.pendingId=result.orderId;delete s.otp;
+          await persist(cx,d);
+        }
+        return reply(result);
+      }
       const orderId=await receipt(cx,s);
+      if(s.pendingId){
+        check(action==='open','USED',409);
+        return view(s,orderId,await guestStage(cx,s.pendingId,s.intent));
+      }
       let arm:ArmFirst|undefined;
       if(s.accountId&&s.arm){
         if(orderId)await checkReceiptOwner(cx,d,orderId);
