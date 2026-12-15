@@ -1,0 +1,289 @@
+// 1.5.5 · Puente de ensayo. Sólo acepta una base local sin red y activación explícita.
+import {createHmac,randomInt} from 'node:crypto';
+import {NextRequest,NextResponse} from 'next/server';
+import type {PoolConnection,RowDataPacket} from 'mysql2/promise';
+import {db} from '@/data/mysql';
+import {POST as signIn} from '@/app/api/auth/login/route';
+import {verifyAuth,isAdmin} from './auth';
+import {activeList,isGuestSku,requireGuestLab,guestRows,project} from './guestCatalog';
+import {confirmGuest,reviewGuest} from './guestOrder';
+import {guestAdditional,guestDifferences} from './guestDifferences';
+import {check,DAY,enabled,findDraft,intent,live,mac,parseItems,persist,Problem,receipt,
+  ref32,ref64,reference,same,sha,shape,transaction,valid} from './waDraft';
+import type {Draft,Line,Payload,State} from './waDraft';
+
+const headers={'Cache-Control':'private, no-store, max-age=0','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex','X-Content-Type-Options':'nosniff'};
+const reply=(data:unknown,status=200)=>NextResponse.json(data,{status,headers});
+function failure(e:unknown){
+  if(e instanceof Problem)return reply({code:e.code},e.status);
+  const code=(e as {code?:string})?.code;
+  if(code && ['CHANGED','INVALID','EXPIRED','CHECK','ACCOUNT','MINIMUM','USED'].includes(code))
+    return reply({code},code==='INVALID'?400:code==='ACCOUNT'?403:409);
+  return reply({code:'UNAVAILABLE'},503);
+}
+function settings(){
+  const env=process.env;
+  check(env.NEXT_PUBLIC_GUEST_CART==='1'&&env.GUEST_CART_ENABLED==='1'&&env.GUEST_WHATSAPP_V155==='1','OFF',404);
+  const origin=env.GUEST_CART_ORIGIN,secret=env.GUEST_ARM_SECRET,key=env.JWT_SECRET;
+  check(origin&&origin.startsWith('https://')&&new URL(origin).origin===origin&&secret&&secret.length>=32&&
+    key&&key.length>=32&&secret!==key&&env.GUEST_FIRST_MIN_CENTS==='20000'&&env.GUEST_REPEAT_MIN_CENTS==='0','OFF',503);
+  return {origin,secret,key:mac(key,'wa/v155',origin)};
+}
+async function raw(req:NextRequest){
+  const max=32768;
+  check(req.method==='POST'&&req.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='application/json'&&
+    req.body&&Number(req.headers.get('content-length'))<=max);
+  const reader=req.body.getReader();
+  const chunks:Uint8Array[]=[];
+  let size=0;
+  try{
+    for(;;){
+      const part=await reader.read();
+      if(part.done)break;
+      size+=part.value.length;
+      if(size>max){await reader.cancel();throw new Problem(413,'INVALID')}
+      chunks.push(part.value);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }finally{reader.releaseLock()}
+}
+function parse(s:string):Payload{
+  try{
+    const x=JSON.parse(s);
+    check(x&&typeof x==='object'&&!Array.isArray(x)&&typeof x.action==='string');
+    return x;
+  }catch{throw new Problem(400,'INVALID')}
+}
+
+export async function armSelection(req:NextRequest){
+  try{
+    const {origin,secret,key}=settings();
+    const stamp=req.headers.get('x-cpf-time');
+    check(!req.headers.has('origin')&&!req.headers.has('cookie')&&stamp&&/^\d{10}$/.test(stamp)&&
+      Math.abs(Date.now()-Number(stamp)*1000)<60000,'DENIED',403);
+    const text=await raw(req);
+    const signature=createHmac('sha256',secret).update(stamp+'.'+text).digest('hex');
+    check(same(req.headers.get('x-cpf-signature'),signature),'DENIED',403);
+    const payload=parse(text);
+    const {action,series,subject,revision,accountId}=payload;
+    const base=['action','series','subject','revision'];
+    check(ref32(series)&&ref32(subject)&&valid(revision));
+    shape(payload,base.concat(action==='issue'?['accountId','items']:action==='bind'?['accountId']:action==='renew'?['generation']:[]));
+    return await transaction(db,async cx=>{
+      const now=Date.now();
+      const old=await findDraft(cx,'serie',series);
+      if(old)check(old.titular===subject,'GONE',404);
+      const link=(d:Draft)=>reply({revision:d.state.revision,expires:d.state.expires,url:origin+'/invitado/seleccion#'+reference(key,d)});
+      if(action==='issue'){
+        check(accountId===null||valid(accountId));
+        const items=parseItems(payload.items,20);
+        check(items.every(i=>i.title.length<=120));
+        const issued=sha(JSON.stringify({items,accountId}));
+        if(old){
+          if(old.state.revision===revision&&old.state.issued===issued){
+            live(old);
+            return link(old);
+          }
+          check(revision>old.state.revision,'STALE',409);
+          check(!(await receipt(cx,old.state)),'USED',409);
+          // Una nueva cotización no puede pisar una edición del cliente.
+          check(!old.state.edited&&!old.state.signup&&old.state.accountId===accountId,'MERGE',409);
+        }
+        if(accountId!==null)await enabled(cx,accountId);
+        const list=await activeList(cx);
+        check(items.every(item=>{
+          const value=list.prices.get(item.sku);
+          return value&&value.cents===item.unitCents&&item.cantidad%value.step===0;
+        }),'CHANGED',409);
+        if(accountId!==null)check(!(await guestDifferences(cx,accountId,items)).length,'CHANGED',409);
+        else {
+          // Entre el PDF y el enlace también puede agotarse una variante. Ni el
+          // enlace ni la edición de una selección constituyen una reserva.
+          const [rows]=await cx.execute<RowDataPacket[]>(
+            'SELECT p.*, calcular_stock_fisico(p.sku)-calcular_stock_comprometido(p.sku) AS available FROM ('+
+            guestRows+' AND a.codigo_interno IN ('+items.map(()=>'?').join(',')+')) p',
+            ['',...items.map(i=>i.sku)]);
+          const byCode=new Map(rows.map(r=>[r.sku,r]));
+          check(rows.length===items.length&&items.every(i=>{
+            const row=byCode.get(i.sku);
+            return row && project(row,true)?.cents===i.unitCents && Number(row.available)>=i.cantidad &&
+              Number(row.step)===list.prices.get(i.sku)?.step;
+          }),'CHANGED',409);
+        }
+        const d:Draft={serie:series,titular:subject,enlace:'',state:{revision,version:1,items,accountId,
+          signup:false,edited:false,issued,expires:now+DAY,until:now+7*DAY,generation:1,intent:intent()}};
+        d.enlace=sha(reference(key,d));
+        await persist(cx,d,!old);
+        return link(d);
+      }
+      check(old&&old.state.revision===revision,'GONE',404);
+      const s=old.state;
+      if(action==='revoke'){
+        s.revoked=true;delete s.otp;await persist(cx,old);
+        return reply({revoked:true});
+      }
+      check(!s.revoked&&s.until>now,'GONE',404);
+      if(action==='status')return reply({revision,generation:s.generation,signup:s.signup,bound:!!s.accountId,
+        edited:s.edited,received:!!await receipt(cx,s),expires:s.expires});
+      if(action==='renew'){
+        check(payload.generation===s.generation,'STALE',409);
+        s.generation++;s.expires=Math.min(s.until,now+DAY);delete s.otp;
+        old.enlace=sha(reference(key,old));
+        await persist(cx,old);return link(old);
+      }
+      live(old);
+      if(action==='code'){
+        check(!s.accountId,'LOGIN',401);
+        check(!s.otp||s.otp.until<=now+240000,'WAIT',429);
+        const code=String(randomInt(10000000,100000000));
+        s.otp={digest:mac(key,'otp',old.enlace,code),attempts:0,until:now+300000};
+        await persist(cx,old);
+        // Sólo al adaptador que verificó el chat original. Jamás en el enlace de tienda.
+        return reply({code,expires:s.otp.until});
+      }
+      check(action==='bind'&&valid(accountId));
+      check(s.signup&&(!s.accountId||s.accountId===accountId),'ACCOUNT',403);
+      await enabled(cx,accountId);
+      if(!s.accountId){s.accountId=accountId;s.version++;delete s.otp;await persist(cx,old)}
+      return reply({bound:true});
+    });
+  }catch(e){return failure(e)}
+}
+
+const cookieName='__Secure-cpf-selection';
+function session(key:string,d:Draft,res:NextResponse){
+  const until=Math.min(d.state.expires,Date.now()+1800000);
+  res.cookies.set(cookieName,until+'.'+mac(key,'session',d.enlace,d.state.accountId,until),{
+    secure:true,httpOnly:true,sameSite:'strict',path:'/api/invitado/seleccion',expires:new Date(until)
+  });
+  return res;
+}
+function established(req:NextRequest,key:string,d:Draft){
+  const cookie=req.cookies.get(cookieName)?.value||'';
+  const [time,digest]=cookie.split('.');
+  return /^\d{13}$/.test(time)&&Number(time)>Date.now()&&same(digest,mac(key,'session',d.enlace,d.state.accountId,Number(time)));
+}
+async function authenticate(req:NextRequest,b:Payload){
+  check(typeof b.cuil==='string'&&/^\d{7,11}$/.test(b.cuil)&&typeof b.password==='string'&&b.password.length>0&&b.password.length<=256,'LOGIN',401);
+  await requireGuestLab(db);
+  const result=await signIn(new Request(req.url,{method:'POST',headers:req.headers,body:JSON.stringify({cuil:b.cuil,password:b.password})}));
+  check(result.status!==429,'WAIT',429);
+  const user=(await result.json()).cliente;
+  check(result.ok&&valid(user?.id)&&!user.isAdmin,'LOGIN',401);
+  return Number(user.id);
+}
+function view(s:State,orderId?:number){
+  return reply({revision:s.revision,version:s.version,account:s.accountId!==null,signup:s.signup,items:s.items,orderId});
+}
+async function edit(cx:PoolConnection,s:State,items:unknown){
+  check(Array.isArray(items)&&items.length&&items.length<=250);
+  const previous=new Map(s.items.map(item=>[item.sku,item]));
+  const unique=new Set<string>(),refresh:string[]=[];
+  const requested=items.map((x:unknown)=>{
+    shape(x,x&&typeof x==='object'&&Object.hasOwn(x,'unitCents')?['sku','cantidad','unitCents']:['sku','cantidad']);
+    const {sku,cantidad,unitCents}=x;
+    check(isGuestSku(sku)&&!unique.has(sku)&&valid(cantidad)&&cantidad<=9999);
+    unique.add(sku);
+    const before=previous.get(sku);
+    if(!before||unitCents!==undefined&&unitCents!==before.unitCents){
+      check(s.accountId,'ACCOUNT',403);
+      refresh.push(sku);
+    }
+    return {sku,cantidad,unitCents};
+  });
+  const prices=refresh.length?await guestAdditional(cx,s.accountId!,refresh):[];
+  const fresh=new Map(prices.map(p=>[p.sku,p]));
+  const next:Line[]=requested.map(({sku,cantidad,unitCents})=>{
+    const ref=fresh.get(sku)??previous.get(sku);
+    check(ref&&(!fresh.has(sku)||cantidad%ref.cantidad===0),'CHANGED',409);
+    check(unitCents===undefined||unitCents===ref.unitCents,'CHANGED',409);
+    return {sku,cantidad,unitCents:ref.unitCents,title:ref.title};
+  });
+  s.items=parseItems(next,250);
+  s.edited=true;s.intent=intent();s.until=Date.now()+7*DAY;s.version++;
+}
+
+export async function customerSelection(req:NextRequest){
+  try{
+    const {origin,key}=settings();
+    check(req.headers.get('origin')===origin&&(!req.headers.has('sec-fetch-site')||req.headers.get('sec-fetch-site')==='same-origin'),'ORIGIN',403);
+    const b=parse(await raw(req));
+    const {ref,action}=b;
+    check(ref64(ref)&&typeof action==='string');
+    const fields:Record<string,string[]>={open:[],verify:['code'],login:['cuil','password'],signup:['version'],
+      save:['version','items'],review:['version'],confirm:['version','expires','proof']};
+    check(Object.hasOwn(fields,action));
+    shape(b,['action','ref',...fields[action]]);
+    check(!req.cookies.has('prospecto_token'),'ACCOUNT',403);
+    const current=verifyAuth(req);
+    if(req.cookies.has('auth_token')||req.cookies.has('auth_user')){
+      check(current.authenticated&&current.user&&current.user.authenticatedByPassword&&!isAdmin(current.user),'LOGIN',401);
+    }
+    const loginId=action==='login'?await authenticate(req,b):undefined;
+    const hash=sha(ref);
+    const policy={key:Buffer.from(mac(key,'wa/checkout',hash),'hex'),first:20000,repeat:0};
+    const outcome=await transaction(db,async cx=>{
+      const d=await findDraft(cx,'enlace',hash);
+      live(d);
+      const s=d.state;
+      if(current.user)check(current.user.id===s.accountId,'GONE',404);
+      if(loginId!==undefined)check(loginId===s.accountId,'GONE',404);
+      if(action==='verify'){
+        check(!s.accountId&&typeof b.code==='string'&&/^\d{8}$/.test(b.code),'LOGIN',401);
+        const otp=s.otp;
+        check(otp&&otp.until>Date.now()&&otp.attempts<5,'LOGIN',401);
+        if(!same(otp.digest,mac(key,'otp',hash,b.code))){
+          otp.attempts++;await persist(cx,d);
+          return reply({code:'LOGIN'},401);
+        }
+        delete s.otp;
+        await persist(cx,d);
+        return session(key,d,view(s));
+      }
+      check(loginId||current.user||established(req,key,d),'LOGIN',401);
+      if(s.accountId)await enabled(cx,s.accountId);
+      const orderId=await receipt(cx,s);
+      if(action==='open'||action==='login'){
+        const result=view(s,orderId);
+        return loginId?session(key,d,result):result;
+      }
+      check(b.version===s.version,'STALE',409);
+      if(orderId){
+        check(action==='review'||action==='confirm','USED',409);
+        return reply({orderId,recovered:true});
+      }
+      if(action==='signup'){
+        check(!s.accountId,'ACCOUNT',403);
+        if(!s.signup){s.signup=true;await persist(cx,d)}
+        return view(s);
+      }
+      if(action==='save'){
+        await edit(cx,s,b.items);
+        await persist(cx,d);
+        return view(s);
+      }
+      check(s.accountId,'ACCOUNT',403);
+      const id=s.accountId;
+      const selection={cartId:s.intent,items:s.items.map(({sku,cantidad})=>({sku,cantidad}))};
+      if(action==='review'){
+        const differences=await guestDifferences(cx,id,s.items);
+        if(differences.length)return reply({code:'DIFFERENCES',differences},409);
+        const checked=await reviewGuest(cx,id,selection,policy);
+        if('orderId' in checked)return reply({orderId:checked.orderId});
+        return reply({...checked,canConfirm:process.env.GUEST_CART_CHECKOUT==='1'});
+      }
+      check(action==='confirm'&&process.env.GUEST_CART_CHECKOUT==='1','OFF',404);
+      return {id,selection};
+    });
+    if(outcome instanceof Response)return outcome;
+    const {id,selection}=outcome;
+    // Comprobar de nuevo bajo el bloqueo de la misma transacción que crea el acuse.
+    // Así no quedan conexiones esperando un segundo turno en el pool.
+    const result=await confirmGuest(id,{...selection,proof:b.proof,expires:b.expires},policy,async cx=>{
+      const d=await findDraft(cx,'enlace',hash);
+      live(d);
+      check(d.state.accountId===id&&d.state.version===b.version&&d.state.intent===selection.cartId,'STALE',409);
+    });
+    return reply(result);
+  }catch(e){return failure(e)}
+}

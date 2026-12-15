@@ -1,0 +1,246 @@
+{
+  "initialItems": [
+    {
+      "sku": "PROTEC01",
+      "cantidad": 5,
+      "unitCents": 200,
+      "title": "Protector de cámara Metalizado Muestra PROTEC01"
+    },
+    {
+      "sku": "PROTEC02",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC02"
+    },
+    {
+      "sku": "PROTEC03",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC03"
+    },
+    {
+      "sku": "PROTEC04",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC04"
+    },
+    {
+      "sku": "PROTEC05",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC05"
+    },
+    {
+      "sku": "PROTEC06",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC06"
+    },
+    {
+      "sku": "PROTEC07",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC07"
+    },
+    {
+      "sku": "PROTEC08",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC08"
+    },
+    {
+      "sku": "PROTEC09",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC09"
+    },
+    {
+      "sku": "PROTEC10",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC10"
+    },
+    {
+      "sku": "PROTEC11",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC11"
+    },
+    {
+      "sku": "PROTEC12",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC12"
+    },
+    {
+      "sku": "PROTEC13",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC13"
+    },
+    {
+      "sku": "PROTEC14",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC14"
+    },
+    {
+      "sku": "PROTEC15",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC15"
+    },
+    {
+      "sku": "PROTEC16",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC16"
+    },
+    {
+      "sku": "PROTEC17",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC17"
+    },
+    {
+      "sku": "PROTEC18",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC18"
+    },
+    {
+      "sku": "PROTEC19",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC19"
+    },
+    {
+      "sku": "PROTEC20",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC20"
+    }
+  ],
+  "finalItems": [
+    {
+      "sku": "PROTEC01",
+      "cantidad": 5,
+      "unitCents": 200,
+      "title": "Protector de cámara Metalizado Muestra PROTEC01"
+    },
+    {
+      "sku": "PROTEC02",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC02"
+    },
+    {
+      "sku": "PROTEC03",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC03"
+    },
+    {
+      "sku": "PROTEC04",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC04"
+    },
+    {
+      "sku": "PROTEC05",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC05"
+    },
+    {
+      "sku": "PROTEC06",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC06"
+    },
+    {
+      "sku": "PROTEC07",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC07"
+    },
+    {
+      "sku": "PROTEC08",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC08"
+    },
+    {
+      "sku": "PROTEC09",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC09"
+    },
+    {
+      "sku": "PROTEC10",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Metalizado Muestra PROTEC10"
+    },
+    {
+      "sku": "PROTEC11",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC11"
+    },
+    {
+      "sku": "PROTEC12",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC12"
+    },
+    {
+      "sku": "PROTEC13",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC13"
+    },
+    {
+      "sku": "PROTEC14",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC14"
+    },
+    {
+      "sku": "PROTEC15",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC15"
+    },
+    {
+      "sku": "PROTEC16",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC16"
+    },
+    {
+      "sku": "PROTEC17",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC17"
+    },
+    {
+      "sku": "PROTEC18",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC18"
+    },
+    {
+      "sku": "PROTEC19",
+      "cantidad": 4,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC19"
+    },
+    {
+      "sku": "PROTEC20",
+      "cantidad": 6,
+      "unitCents": 250,
+      "title": "Protector de cámara Strass Muestra PROTEC20"
+    }
+  ]
+}

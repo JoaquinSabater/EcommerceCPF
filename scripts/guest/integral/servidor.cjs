@@ -34,6 +34,7 @@ async function base(){
     return poolLib.createPool({...opts,database,charset:'UTF8MB4_BIN',connectionLimit:8});
   }finally{await cx.end()}
 }
+const whatsapp=process.env.GUEST_WHATSAPP_V155==='1';
 async function seed(pool,password){
   for(const file of ['scripts/guest/mysql/esquema.sql','scripts/cart-links.sql','scripts/guest-orders.sql']){
     const statements=read(path.join(root,file)).replace(/^\s*--[^\n]*/gm,'').split(';').map(x=>x.trim()).filter(Boolean);
@@ -42,7 +43,10 @@ async function seed(pool,password){
       await pool.query(sql);
     }
   }
-  await require('../mysql/lista.cjs')(pool);
+  if(whatsapp){
+    process.env.GUEST_ARM_SECRET=randomBytes(32).toString('hex');
+    await require('../whatsapp/ensayo.cjs').seed(pool);
+  } else await require('../mysql/lista.cjs')(pool);
   await pool.query('ALTER TABLE clientes ADD cuit_dni VARCHAR(15), ADD nombre VARCHAR(32), ADD apellido VARCHAR(32), ADD email VARCHAR(64), ADD telefono VARCHAR(24)');
   await pool.query("UPDATE clientes SET cuit_dni=LPAD(id,11,'0'), nombre='Cliente', apellido='Sintético', email='ensayo@local.invalid',telefono='';");
   await pool.query('ALTER TABLE clientes_auth ADD password_hash VARCHAR(100), ADD email_verified TINYINT NOT NULL DEFAULT 1');
@@ -63,6 +67,7 @@ async function run(){
       const target=new URL(request.url,origin),url=target.pathname;
       const allowed=['/','/public','/public/carrito','/invitado','/favicon.ico','/logo_orange_on_transparent.png','/cart.svg','/not-image.png','/api/auth/login','/api/invitado/productos','/api/invitado/revisar','/api/invitado/confirmar'];
       if(process.env.GUEST_SEARCH_V151==='1')allowed.push('/api/search');
+      if(whatsapp)allowed.push('/api/invitado/arm','/api/invitado/seleccion','/invitado/seleccion');
       if(target.origin!==origin||(!allowed.includes(url)&&!url.startsWith('/_next/static/')&&url!=='/_next/image')){
         response.writeHead(404);response.end();return;
       }
@@ -97,6 +102,13 @@ async function run(){
     serve=shop.getRequestHandler();
     assert.equal(process.cwd(),data);
     console.log('PASS · HTTPS local listo. Inicio con verificación de contraseña y cuenta de ensayo.');
+    if(whatsapp){
+      await require('../whatsapp/ensayo.cjs').run({origin,account,password,pool});
+      for(const route of ['POST /api/invitado/arm 200','POST /api/invitado/seleccion 200']){
+        assert(api[route]>=1,'Falta '+route);
+      }
+      return;
+    }
     await cliente({origin,account,password,pool});
     for(const path of ['POST /api/auth/login 200',(process.env.GUEST_SEARCH_V151==='1'?'POST':'GET')+' /api/invitado/productos 200','POST /api/invitado/revisar 200','POST /api/invitado/confirmar 200']){
       assert(api[path]>=1,'No se verificó '+path);

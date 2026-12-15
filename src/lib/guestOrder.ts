@@ -117,13 +117,16 @@ export async function reviewGuest(db:ReadDB,id:number,body:unknown,policy:Policy
   const {lines,totalCents,minimumCents,expires}=result;
   return {lines,totalCents,minimumCents,expires,proof:sign(policy,id,selection.cartId,result).toString('hex')};
 }
-function orderReceipt(id:number,selection:Selection,ticket:Ticket):DraftReceipt {
+type Guard = (cx:ReadDB)=>Promise<void>;
+function orderReceipt(id:number,selection:Selection,ticket:Ticket,guard?:Guard):DraftReceipt {
   const digest=createHash('sha256').update(JSON.stringify([id,selection,ticket])).digest('hex');
   let repeated=false;
   return {
     get repeated(){return repeated},
     async find(cx){
       await requireGuestLab(cx);
+      // Si el pedido viene de WhatsApp, bloquear la revisión en esta misma transacción.
+      if(guard) await guard(cx);
       const [clients]=await cx.execute<RowDataPacket[]>(
         "SELECT id FROM clientes WHERE id=? AND habilitado=1 AND id<>2223 AND COALESCE(razon_social,'')<>'Administrador' FOR UPDATE",[id]);
       if(clients.length!==1) throw new GuestIssue('ACCOUNT');
@@ -143,11 +146,11 @@ function orderReceipt(id:number,selection:Selection,ticket:Ticket):DraftReceipt 
     }
   };
 }
-export async function confirmGuest(id:number,body:unknown,policy:Policy){
+export async function confirmGuest(id:number,body:unknown,policy:Policy,guard?:Guard){
   const selection=input(body,true);
   const {proof,expires}=body as Ticket;
   if(!valid(id) || typeof proof!=='string' || !/^[0-9a-f]{64}$/.test(proof) || !valid(expires)) throw new GuestIssue('INVALID');
-  const receipt=orderReceipt(id,selection,{proof,expires});
+  const receipt=orderReceipt(id,selection,{proof,expires},guard);
   const orderId=await crearPedidoPreliminar(id,[],'Carrito iniciado como invitado',async cx=>{
     if(expires<=Date.now()) throw new GuestIssue('EXPIRED');
     const codes=selection.items.map(x=>x.sku).sort();

@@ -77,6 +77,20 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  if (pathname === '/invitado/seleccion' || pathname === '/api/invitado/seleccion' || pathname === '/api/invitado/arm') {
+    if (!guestEnabled || process.env.GUEST_WHATSAPP_V155 !== '1')
+      return new NextResponse(null, {status:404,headers:noStore});
+    if (pathname === '/invitado/seleccion' ? !readPage : request.method !== 'POST')
+      return new NextResponse(null, {status:405,headers:noStore});
+    // La ruta de servidor verifica la firma del ARM. La otra exige sesión o verificación del titular.
+    const response=NextResponse.next();
+    response.headers.set('Cache-Control','private, no-store');
+    response.headers.set('Referrer-Policy','no-referrer');
+    response.headers.set('X-Frame-Options','DENY');
+    response.headers.set('X-Robots-Tag','noindex');
+    return response;
+  }
+
   if (pathname.startsWith('/api/')) {
     if (pathname === '/api/invitado/productos' || pathname === '/api/invitado/revisar' ||
         pathname === '/api/invitado/confirmar') {

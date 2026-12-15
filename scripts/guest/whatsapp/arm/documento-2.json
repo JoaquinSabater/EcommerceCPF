@@ -1,0 +1,458 @@
+{
+  "cat": {
+    "cotizacion125": true,
+    "sinPrecio": false,
+    "refs": [
+      "PROTEC01",
+      "PROTEC02",
+      "PROTEC03",
+      "PROTEC04",
+      "PROTEC05",
+      "PROTEC06",
+      "PROTEC07",
+      "PROTEC08",
+      "PROTEC09",
+      "PROTEC10",
+      "PROTEC11",
+      "PROTEC12",
+      "PROTEC13",
+      "PROTEC14",
+      "PROTEC15",
+      "PROTEC16",
+      "PROTEC17",
+      "PROTEC18",
+      "PROTEC19",
+      "PROTEC20"
+    ],
+    "caption": "Te adjunto la cotización con fotos y precios mayoristas por unidad, con IVA incluido.\nSubtotal parcial · USD 205,00 por las líneas con cantidad. Sin reserva de stock.",
+    "request": {
+      "category": "visual122"
+    },
+    "items": [
+      {
+        "sku": "PROTEC01",
+        "cantidad": 5,
+        "centavos": 200,
+        "marca": "Muestra",
+        "modelo": "PROTEC01",
+        "articulo": "Metalizado",
+        "key": "camara-03",
+        "minimo": 1,
+        "pos": 1
+      },
+      {
+        "sku": "PROTEC02",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC02",
+        "articulo": "Metalizado",
+        "key": "camara-03",
+        "minimo": 1,
+        "pos": 2
+      },
+      {
+        "sku": "PROTEC03",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC03",
+        "articulo": "Metalizado",
+        "key": "camara-03",
+        "minimo": 1,
+        "pos": 3
+      },
+      {
+        "sku": "PROTEC04",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC04",
+        "articulo": "Metalizado",
+        "key": "camara-03",
+        "minimo": 1,
+        "pos": 4
+      },
+      {
+        "sku": "PROTEC05",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC05",
+        "articulo": "Metalizado",
+        "key": "camara-03",
+        "minimo": 1,
+        "pos": 5
+      },
+      {
+        "sku": "PROTEC06",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC06",
+        "articulo": "Metalizado",
+        "key": "camara-03",
+        "minimo": 1,
+        "pos": 6
+      },
+      {
+        "sku": "PROTEC07",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC07",
+        "articulo": "Metalizado",
+        "key": "camara-03",
+        "minimo": 1,
+        "pos": 7
+      },
+      {
+        "sku": "PROTEC08",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC08",
+        "articulo": "Metalizado",
+        "key": "camara-03",
+        "minimo": 1,
+        "pos": 8
+      },
+      {
+        "sku": "PROTEC09",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC09",
+        "articulo": "Metalizado",
+        "key": "camara-03",
+        "minimo": 1,
+        "pos": 9
+      },
+      {
+        "sku": "PROTEC10",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC10",
+        "articulo": "Metalizado",
+        "key": "camara-03",
+        "minimo": 1,
+        "pos": 10
+      },
+      {
+        "sku": "PROTEC11",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC11",
+        "articulo": "Strass",
+        "key": "camara-05",
+        "minimo": 1,
+        "pos": 11
+      },
+      {
+        "sku": "PROTEC12",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC12",
+        "articulo": "Strass",
+        "key": "camara-05",
+        "minimo": 1,
+        "pos": 12
+      },
+      {
+        "sku": "PROTEC13",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC13",
+        "articulo": "Strass",
+        "key": "camara-05",
+        "minimo": 1,
+        "pos": 13
+      },
+      {
+        "sku": "PROTEC14",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC14",
+        "articulo": "Strass",
+        "key": "camara-05",
+        "minimo": 1,
+        "pos": 14
+      },
+      {
+        "sku": "PROTEC15",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC15",
+        "articulo": "Strass",
+        "key": "camara-05",
+        "minimo": 1,
+        "pos": 15
+      },
+      {
+        "sku": "PROTEC16",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC16",
+        "articulo": "Strass",
+        "key": "camara-05",
+        "minimo": 1,
+        "pos": 16
+      },
+      {
+        "sku": "PROTEC17",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC17",
+        "articulo": "Strass",
+        "key": "camara-05",
+        "minimo": 1,
+        "pos": 17
+      },
+      {
+        "sku": "PROTEC18",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC18",
+        "articulo": "Strass",
+        "key": "camara-05",
+        "minimo": 1,
+        "pos": 18
+      },
+      {
+        "sku": "PROTEC19",
+        "cantidad": 4,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC19",
+        "articulo": "Strass",
+        "key": "camara-05",
+        "minimo": 1,
+        "pos": 19
+      },
+      {
+        "sku": "PROTEC20",
+        "cantidad": 6,
+        "centavos": 250,
+        "marca": "Muestra",
+        "modelo": "PROTEC20",
+        "articulo": "Strass",
+        "key": "camara-05",
+        "minimo": 1,
+        "pos": 20
+      }
+    ],
+    "batch": [
+      [
+        "PROTEC01",
+        200
+      ],
+      [
+        "PROTEC02",
+        250
+      ],
+      [
+        "PROTEC03",
+        250
+      ],
+      [
+        "PROTEC04",
+        250
+      ],
+      [
+        "PROTEC05",
+        250
+      ],
+      [
+        "PROTEC06",
+        250
+      ],
+      [
+        "PROTEC07",
+        250
+      ],
+      [
+        "PROTEC08",
+        250
+      ],
+      [
+        "PROTEC09",
+        250
+      ],
+      [
+        "PROTEC10",
+        250
+      ],
+      [
+        "PROTEC11",
+        250
+      ],
+      [
+        "PROTEC12",
+        250
+      ],
+      [
+        "PROTEC13",
+        250
+      ],
+      [
+        "PROTEC14",
+        250
+      ],
+      [
+        "PROTEC15",
+        250
+      ],
+      [
+        "PROTEC16",
+        250
+      ],
+      [
+        "PROTEC17",
+        250
+      ],
+      [
+        "PROTEC18",
+        250
+      ],
+      [
+        "PROTEC19",
+        250
+      ],
+      [
+        "PROTEC20",
+        250
+      ]
+    ]
+  },
+  "prepared": {
+    "listo": true,
+    "sinPrecio": false,
+    "lines": [
+      [
+        "PROTEC01",
+        200
+      ],
+      [
+        "PROTEC02",
+        250
+      ],
+      [
+        "PROTEC03",
+        250
+      ],
+      [
+        "PROTEC04",
+        250
+      ],
+      [
+        "PROTEC05",
+        250
+      ],
+      [
+        "PROTEC06",
+        250
+      ],
+      [
+        "PROTEC07",
+        250
+      ],
+      [
+        "PROTEC08",
+        250
+      ],
+      [
+        "PROTEC09",
+        250
+      ],
+      [
+        "PROTEC10",
+        250
+      ],
+      [
+        "PROTEC11",
+        250
+      ],
+      [
+        "PROTEC12",
+        250
+      ],
+      [
+        "PROTEC13",
+        250
+      ],
+      [
+        "PROTEC14",
+        250
+      ],
+      [
+        "PROTEC15",
+        250
+      ],
+      [
+        "PROTEC16",
+        250
+      ],
+      [
+        "PROTEC17",
+        250
+      ],
+      [
+        "PROTEC18",
+        250
+      ],
+      [
+        "PROTEC19",
+        250
+      ],
+      [
+        "PROTEC20",
+        250
+      ]
+    ],
+    "filename": "Seleccion-Cellphonefree-2026-12-15.pdf",
+    "caption": "Te adjunto la cotización con fotos y precios mayoristas por unidad, con IVA incluido.\nSubtotal parcial · USD 205,00 por las líneas con cantidad. Sin reserva de stock.",
+    "keys": [
+      "camara-03",
+      "camara-05"
+    ]
+  },
+  "outgoing": {
+    "bajaSolicitada": false,
+    "paseMotivo": "",
+    "text": "Te adjunto la cotización con fotos y precios mayoristas por unidad, con IVA incluido.\nSubtotal parcial · USD 205,00 por las líneas con cantidad. Sin reserva de stock.\n\nDescargá la lista mayorista en Excel\nhttps://example.invalid/ensayo",
+    "payload": "{\"messaging_product\":\"whatsapp\",\"recipient_type\":\"individual\",\"to\":\"SIM-LOCAL\",\"type\":\"document\",\"document\":{\"id\":\"123456\",\"filename\":\"Seleccion-Cellphonefree-2026-12-15.pdf\",\"caption\":\"Te adjunto la cotización con fotos y precios mayoristas por unidad, con IVA incluido.\\nSubtotal parcial · USD 205,00 por las líneas con cantidad. Sin reserva de stock.\\n\\nDescargá la lista mayorista en Excel\\nhttps://example.invalid/ensayo\"}}",
+    "phone": "SIM-LOCAL",
+    "armRefs": [
+      "PROTEC01",
+      "PROTEC02",
+      "PROTEC03",
+      "PROTEC04",
+      "PROTEC05",
+      "PROTEC06",
+      "PROTEC07",
+      "PROTEC08",
+      "PROTEC09",
+      "PROTEC10",
+      "PROTEC11",
+      "PROTEC12",
+      "PROTEC13",
+      "PROTEC14",
+      "PROTEC15",
+      "PROTEC16",
+      "PROTEC17",
+      "PROTEC18",
+      "PROTEC19",
+      "PROTEC20"
+    ]
+  },
+  "pdfHash": "16021c0d20b83391587bcb5398d7dbf5d1f4633bb0ba260391c8ca3ef05cd5e5"
+}

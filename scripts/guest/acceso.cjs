@@ -36,7 +36,8 @@ function flags(front, back) {
 }
 const root = modules['../middleware'] = load('middleware.ts');
 const active = load('src/middleware.ts');
-assert.deepEqual(active.config.matcher, ['/invitado', '/api/invitado/productos',
+assert.deepEqual(active.config.matcher, ['/invitado', '/invitado/seleccion', '/api/invitado/seleccion',
+  '/api/invitado/arm', '/api/invitado/productos',
   '/api/invitado/revisar', '/api/invitado/confirmar']);
 function request(url, method = 'GET', cookie = '') {
   const req = new server.NextRequest(base + url, { method, headers: { cookie, 'user-agent': 'QA local' } });
@@ -59,6 +60,21 @@ async function http() {
     assert.equal(request('/api/invitado/productos').status, 404);
     assert.equal(request('/api/invitado/confirmar', 'POST', auth).status, 404);
   }
+  for (const route of ['/invitado/seleccion','/api/invitado/seleccion','/api/invitado/arm']) {
+    const method=route.startsWith('/api')?'POST':'GET';
+    for (const [front,back,wa] of [['1','1','0'],['0','1','1'],['1','0','1']]) {
+      flags(front,back);env.GUEST_WHATSAPP_V155=wa;
+      assert.equal(request(route,method,auth).status,404);
+    }
+    flags('1','1');env.GUEST_WHATSAPP_V155='1';
+    const entry=request(route,method);
+    through(entry);
+    assert.match(entry.headers.get('cache-control'), /no-store/);
+    assert.equal(entry.headers.get('referrer-policy'),'no-referrer');
+    assert.equal(request(route,method==='GET'?'POST':'GET').status,405);
+  }
+  delete env.GUEST_WHATSAPP_V155;
+  console.log('PASS · Las tres rutas de selección exigen activación explícita y el método previsto.');
   flags('1', '1');
   for (const page of ['/public', '/public/carrito']) {
     redirect(request(page), '/invitado');

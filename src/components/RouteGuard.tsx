@@ -22,6 +22,7 @@ export default function RouteGuard({ children }: RouteGuardProps) {
       (guest && path === '/invitado'))) {
     return <ProspectAccess key={token} token={token} />;
   }
+  if (guest && path === '/invitado/seleccion') return <>{children}</>;
   if (guest && path === '/invitado') return <GuestEntry>{children}</GuestEntry>;
   return <CheckedRoute>{children}</CheckedRoute>;
 }

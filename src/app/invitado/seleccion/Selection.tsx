@@ -1,0 +1,311 @@
+'use client';
+
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {ArrowRight,ArrowUp,Check,CircleCheck,LockKeyhole,MessageCircle,Minus,Plus,Save,Trash2} from 'lucide-react';
+import Combine from './Combine';
+import styles from './selection.module.css';
+
+type Item={sku:string;title:string;cantidad:number;unitCents:number};
+type Draft={version:number;revision:number;account:boolean;signup:boolean;items:Item[]};
+type Edit={sku:string;title:string;quantity:string;unitCents?:number;accepted?:number};
+type Difference={sku:string;kind:'stock'|'price'|'step'|'unavailable';unitCents?:number;step?:number};
+type Review={proof:string;expires:number;minimumCents:number;totalCents:number;canConfirm:boolean;
+  lines:{sku:string;description?:string;cantidad:number;cents:number;subtotal:number}[]};
+type Action='open'|'login'|'verify'|'save'|'signup'|'review'|'confirm';
+const money=(cents:number)=>'USD '+(cents/100).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2});
+const valid=(qty:string)=>/^[1-9]\d{0,3}$/.test(qty);
+const tips:Record<string,string>={
+  CHECK:'No pudimos validar todos los datos. Revisá los códigos o consultanos por WhatsApp.',
+  ACCOUNT:'Necesitás una cuenta habilitada para confirmar. Consultanos por WhatsApp.',
+  MINIMUM:'Revisá el importe mínimo de compra.',
+  CHANGED:'El pedido cambió. Volvé a revisarlo antes de confirmar.',
+  EXPIRED:'La revisión venció. Volvé a revisar el pedido.',
+  INVALID:'Verificá los códigos y las cantidades.',
+  STALE:'Tu selección se actualizó en otra pantalla. Al recargar verás la última versión guardada.',
+  GONE:'Este enlace no está disponible para tu sesión. Pedí uno nuevo en el chat de origen.',
+  LIMIT:'Alcanzaste el límite de intentos. Volvé a intentarlo más tarde.'
+};
+const differenceText=(d:Difference)=>d.kind==='price'&&d.unitCents!=null?'Nuevo precio por unidad de '+money(d.unitCents):
+  d.kind==='stock'?'Stock insuficiente. Reducí la cantidad o quitá el artículo.':
+  d.kind==='step'?'Ahora se vende en múltiplos de '+d.step+'.':'Por ahora no disponible. Quitalo para continuar.';
+const editable=(draft:Draft):Edit[]=>draft.items.map(row=>({...row,quantity:String(row.cantidad)}));
+
+export default function Selection(){
+  const link=useRef('');
+  const running=useRef(false);
+  const summary=useRef<HTMLElement>(null);
+  const [below,setBelow]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [view,setView]=useState<'loading'|'login'|'draft'|'closed'|'failed'>('loading');
+  const [draft,setDraft]=useState<Draft|null>(null);
+  const [rows,setRows]=useState<Edit[]>([]);
+  const [dirty,setDirty]=useState(false);
+  const [differences,setDifferences]=useState<Difference[]>([]);
+  const [notice,setNotice]=useState('');
+  const [alert,setAlert]=useState('');
+  const [review,setReview]=useState<Review|null>(null);
+  const [order,setOrder]=useState<number|null>(null);
+  const [blocked,setBlocked]=useState<'stale'|'uncertain'|null>(null);
+
+  function clear(){
+    setRows([]);setDraft(null);setDirty(false);setDifferences([]);setReview(null);setOrder(null);setBlocked(null);
+  }
+  function showDraft(data:Draft){
+    setView('draft');setDraft(data);setRows(editable(data));setDirty(false);
+    setReview(null);setDifferences([]);setBlocked(null);
+  }
+  async function send(action:Action,fields:Record<string,unknown>={}){
+    if(running.current)return;
+    if(!link.current||location.hash!=='#'+link.current){clear();setView('closed');return}
+    running.current=true;
+    setBusy(true);setAlert('');setNotice('');
+    try{
+      const res=await fetch('/api/invitado/seleccion',{method:'POST',credentials:'same-origin',cache:'no-store',
+        referrerPolicy:'same-origin',redirect:'error',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ref:link.current,action,...fields}),signal:AbortSignal.timeout(25000)});
+      const data=await res.json();
+      if(location.hash!=='#'+link.current)return;
+      if(res.status===401){
+        clear();setView('login');
+        if(action==='login'||action==='verify')setAlert('No pudimos verificar tus datos. Revisalos antes de volver a intentar.');
+        else if(action!=='open')setAlert('Tu sesión venció. Ingresá de nuevo para consultar el estado de la selección.');
+        return;
+      }
+      if(res.status===404||data.code==='GONE'){clear();setView('closed');return}
+      if(!res.ok){
+        setReview(null);
+        if(data.code==='USED'){
+          setBlocked('uncertain');setAlert('Ya se procesó esta selección. Comprobá el pedido para ver el resultado.');return;
+        }
+        if(action==='confirm'&&res.status>=500)throw Error();
+        if(res.status===409&&data.code==='DIFFERENCES'&&Array.isArray(data.differences)&&data.differences.length){
+          setDifferences(data.differences);return;
+        }
+        if(data.code==='STALE')setBlocked('stale');
+        if(view==='loading')setView('failed');
+        setAlert(tips[data.code]??(res.status===429?tips.LIMIT:'No pudimos completar la operación. Volvé a intentarlo.'));
+        return;
+      }
+      if(Number.isSafeInteger(data.orderId)&&data.orderId>0){
+        clear();setOrder(data.orderId);return;
+      }
+      if(action==='confirm')throw Error();
+      if(action==='review'){
+        if(!Array.isArray(data.lines)||!data.proof||!data.lines.length||!Number.isSafeInteger(data.totalCents))throw Error();
+        setReview(data);setDifferences([]);return;
+      }
+      if(!Array.isArray(data.items)||!data.items.length||!Number.isSafeInteger(data.version))throw Error();
+      showDraft(data);
+      if(action==='save')setNotice('Cambios guardados.');
+      if(action==='open'&&blocked==='uncertain')setNotice('No hay un pedido registrado para esta selección. Revisala antes de confirmar.');
+    }catch{
+      setReview(null);
+      if(action==='confirm'){
+        setBlocked('uncertain');setAlert('Perdimos la conexión al confirmar. Comprobá el pedido antes de volver a editar.');
+      }else if(action==='save'||action==='signup'){
+        setBlocked('stale');setAlert('No pudimos comprobar si se guardaron los cambios. Recargá la selección antes de continuar.');
+      }else{
+        if(view==='loading')setView('failed');
+        setAlert('No pudimos conectarnos. Volvé a intentarlo.');
+      }
+    }finally{
+      running.current=false;setBusy(false);window.scrollTo({top:0});
+    }
+  }
+
+  useEffect(()=>{
+    // La referencia no se pasa por URL al servidor ni se guarda en el carrito general.
+    const hash=location.hash;
+    if(!/^#[0-9a-f]{64}$/.test(hash))setView('closed');
+    else{link.current=hash.slice(1);void send('open')}
+    const reload=()=>{link.current='';clear();location.reload()};
+    const restore=(event:PageTransitionEvent)=>{if(event.persisted)reload()};
+    const session=(event:StorageEvent)=>{if(event.key===null||event.key==='user')reload()};
+    window.addEventListener('pageshow',restore);
+    window.addEventListener('hashchange',reload);
+    window.addEventListener('storage',session);
+    return ()=>{
+      window.removeEventListener('pageshow',restore);
+      window.removeEventListener('hashchange',reload);
+      window.removeEventListener('storage',session);
+    };
+    // Leer una sola vez por enlace. Los cambios de contenido llevan versión explícita.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[]);
+  useEffect(()=>{
+    const panel=summary.current;
+    if(!panel||!draft){setBelow(false);return}
+    // Volver sin cambiar el fragmento del enlace ni tapar el último control.
+    const observe=new IntersectionObserver(([entry])=>setBelow(!entry.isIntersecting&&entry.boundingClientRect.bottom<=0));
+    observe.observe(panel);
+    return ()=>observe.disconnect();
+  },[draft]);
+  useEffect(()=>{
+    if(!dirty)return;
+    const warn=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue=true};
+    window.addEventListener('beforeunload',warn);
+    return ()=>window.removeEventListener('beforeunload',warn);
+  },[dirty]);
+
+  function login(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const form=new FormData(event.currentTarget);
+    const cuil=String(form.get('cuil')).replace(/[.\s-]/g,'');
+    if(!/^\d{7,11}$/.test(cuil)){setAlert('Revisá el CUIT o DNI ingresado.');return}
+    const password=String(form.get('password'));
+    event.currentTarget.reset();
+    void send('login',{cuil,password});
+  }
+  function change(next:Edit[]){
+    if(busy||blocked||review)return;
+    setDirty(true);setAlert('');setNotice('');setRows(next);
+  }
+  function update(sku:string,changes:Partial<Edit>){
+    change(rows.map(r=>r.sku===sku?{...r,...changes}:r));
+  }
+  function add(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const sku=String(new FormData(event.currentTarget).get('sku')).trim().toUpperCase();
+    if(!/^[A-Z0-9]{7,30}$/.test(sku)||rows.some(r=>r.sku===sku)||rows.length>=250){
+      setAlert('Usá un código válido que no esté en tu selección. El máximo es de 250 códigos.');return;
+    }
+    change([...rows,{sku,quantity:'1',title:'Artículo a verificar'}]);event.currentTarget.reset();
+  }
+  function merge(items:Array<{sku:string;cantidad:number}>){
+    const counts=new Map(items.map(r=>[r.sku,String(r.cantidad)]));
+    const known=new Set(rows.map(r=>r.sku));
+    change([...rows.map(r=>({...r,quantity:counts.get(r.sku)??r.quantity})),
+      ...items.filter(r=>!known.has(r.sku)).map(r=>({sku:r.sku,title:'Artículo a verificar',quantity:String(r.cantidad)}))]);
+  }
+  const invalid=rows.some(row=>!valid(row.quantity));
+  const units=rows.reduce((sum,row)=>sum+Number(row.quantity),0);
+  const total=review?.totalCents??(invalid||rows.some(row=>row.unitCents==null)?null:
+    rows.reduce((sum,row)=>sum+Number(row.quantity)*(row.accepted??row.unitCents!),0));
+  const version=draft?.version;
+  const save=()=>send('save',{version,items:rows.map(r=>({sku:r.sku,cantidad:Number(r.quantity),
+    ...(r.accepted!=null?{unitCents:r.accepted}:{})}))});
+  const access=<form onSubmit={login} className={styles.access}>
+    <h2>Ingresá con tu cuenta</h2>
+    <label>CUIT o DNI<input name="cuil" autoComplete="username" inputMode="numeric" maxLength={15} required/></label>
+    <label>Contraseña<input name="password" type="password" autoComplete="current-password" required/></label>
+    <button disabled={busy||dirty||!!blocked} className={styles.secondary}>Ingresar</button>
+  </form>;
+
+  return <main className={styles.page}>
+    <header><div className={styles.wrap}>
+      <img alt="" src="/logo_orange_on_transparent.png" width={38} height={38}/>
+      <strong>cellphonefree</strong><span><MessageCircle size={17}/> WhatsApp</span>
+    </div></header>
+    <div className={styles.wrap} aria-busy={busy}>
+      {alert&&<p className={styles.alert} role="alert">{alert}</p>}
+      {notice&&<p className={styles.success} role="status">{notice}</p>}
+      {order?<section className={styles.center} role="status">
+        <CircleCheck size={44}/><h1>Pedido recibido · Nº {order}</h1>
+        <p>Registramos tu pedido preliminar. Todavía no se reservó mercadería ni se realizó un cobro.</p>
+      </section>:view==='loading'?<p className={styles.center} role="status">Consultando tu selección…</p>:
+      view==='closed'?<section className={styles.center}><LockKeyhole size={34}/><h1>Enlace no disponible</h1><p>{tips.GONE}</p></section>:
+      view==='failed'?<button disabled={busy} className={styles.secondary} onClick={()=>send('open')}>Recargar selección</button>:
+      view==='login'?<section className={styles.locked}>
+        <h1>Tu selección de WhatsApp</h1>
+        <p>Para ver los artículos y los precios, verificá tu identidad.</p>
+        <div className={styles.accessGrid}>
+          <form className={styles.access} onSubmit={e=>{
+            e.preventDefault();const code=String(new FormData(e.currentTarget).get('code'));
+            e.currentTarget.reset();void send('verify',{code});
+          }}>
+            <h2>Usá el código del chat</h2>
+            <label>Código de WhatsApp<input name="code" placeholder="8 dígitos" type="text" inputMode="numeric"
+              autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} required/></label>
+            <button disabled={busy} className={styles.primary}>Verificar código</button>
+          </form>
+          {access}
+        </div>
+      </section>:draft&&<>
+        <div className={styles.title}>
+          <h1>{review?'Revisá tu pedido':'Tu selección'}</h1>
+          <p>Cotización de WhatsApp · Revisión {draft.revision}</p>
+        </div>
+        <div className={styles.columns}>
+          <aside ref={summary} tabIndex={-1} className={styles.summary} aria-label="Resumen">
+            <h2>{review?'Total a confirmar':dirty?'Subtotal estimado':differences.length?'Subtotal anterior':'Subtotal'}</h2>
+            <strong aria-live="polite">{total===null?'Por verificar':money(total)}</strong>
+            <p>{rows.length} {rows.length===1?'código':'códigos'}{!invalid&&' · '+units+(units===1?' unidad':' unidades')}</p>
+            {blocked?<button className={styles.primary} disabled={busy} onClick={()=>send('open')}>
+              {blocked==='uncertain'?'Comprobar mi pedido':'Recargar selección'}</button>:
+            review?<>
+              <p>Envío aparte. Confirmar genera un pedido preliminar sin cobro ni reserva de stock.</p>
+              {review.totalCents<review.minimumCents&&<p className={styles.alert}>Te faltan {money(review.minimumCents-review.totalCents)} para el mínimo.</p>}
+              {!review.canConfirm&&<p>La confirmación está deshabilitada.</p>}
+              <button className={styles.primary} disabled={busy||!review.canConfirm||review.totalCents<review.minimumCents}
+                onClick={()=>send('confirm',{version,proof:review.proof,expires:review.expires})}>Confirmar pedido<Check size={18}/></button>
+              <button disabled={busy} className={styles.secondary} onClick={()=>setReview(null)}>Volver a editar</button>
+            </>:dirty?<>
+              <p role="status">{invalid?'Ingresá cantidades enteras de 1 a 9999.':'Cambios sin guardar'}</p>
+              <button className={styles.primary} disabled={busy||invalid} onClick={save}><Save size={17}/>Guardar cambios</button>
+              <button className={styles.secondary} disabled={busy} onClick={()=>{showDraft(draft);setAlert('')}}>Descartar cambios</button>
+            </>:draft.account?<>
+              <button className={styles.primary} disabled={busy} onClick={()=>send('review',{version})}>Revisar pedido<ArrowRight size={18}/></button>
+              <p>{differences.length?'Resolvé los cambios indicados para actualizar el importe.':'Al revisar, verificamos precios y disponibilidad. El envío se calcula aparte.'}</p>
+            </>:<>
+              {draft.signup?<p className={styles.success} role="status">Alta solicitada. Cuando te habiliten, ingresá con tu cuenta.</p>:<>
+                <p>Para confirmar necesitás una cuenta habilitada. Pedir el alta conserva tu selección.</p>
+                <button className={styles.primary} disabled={busy} onClick={()=>send('signup',{version})}>Solicitar alta</button>
+              </>}
+              {access}
+            </>}
+          </aside>
+          <section className={styles.list} aria-label="Artículos de la selección">
+            {differences.length>0&&<div role="alert" className={styles.issueList}>
+              <h2>Revisá estos cambios</h2>
+              <ul>{differences.map(d=><li key={d.sku+d.kind}><b>{d.sku}</b> · {differenceText(d)}</li>)}</ul>
+              <p>Conservamos los demás artículos. Guardá los cambios y volvé a revisar.</p>
+            </div>}
+            {draft.account&&!blocked&&!review&&!dirty&&!differences.length&&<Combine busy={busy} items={draft.items} apply={merge}/>}
+            {draft.account&&!blocked&&!review&&!differences.length&&<form className={styles.add} onSubmit={add}>
+              <input aria-label="Código de artículo" name="sku" type="text" maxLength={30} placeholder="Código de artículo" required/>
+              <button className={styles.secondary} disabled={busy||rows.length>=250}><Plus size={16}/>Agregar</button>
+            </form>}
+            {rows.map(row=>{
+              const quote=review?.lines.find(line=>line.sku===row.sku);
+              const issues=differences.filter(d=>row.sku===d.sku);
+              const cents=quote?.cents??row.accepted??row.unitCents;
+              const quantity=Number(row.quantity);
+              const available=valid(row.quantity);
+              return <article key={row.sku} data-sku={row.sku} className={issues.length?styles.changed:undefined}>
+                <div className={styles.product}>
+                  <h3>{quote?.description||row.title||row.sku}</h3>
+                  <span>{row.sku}</span>
+                </div>
+                <div className={styles.amount}>
+                  <b>{quote?money(quote.subtotal):available&&cents!=null?money(quantity*cents):'Por verificar'}</b>
+                  <small>{cents!=null?money(cents)+' c/u':'Precio al guardar'}</small>
+                </div>
+                {quote?<p>{quote.cantidad} {quote.cantidad===1?'unidad':'unidades'}</p>:
+                <fieldset className={styles.editor} disabled={busy||!!blocked||!!review}>
+                  <button disabled={!available||quantity<=1} aria-label={'Restar '+row.sku} onClick={()=>update(row.sku,{quantity:String(quantity-1)})}><Minus size={16}/></button>
+                  <input aria-label={'Cantidad de '+row.sku} type="text" inputMode="numeric" value={row.quantity} aria-invalid={!available}
+                    onFocus={e=>e.currentTarget.select()} onChange={e=>update(row.sku,{quantity:e.target.value})}/>
+                  <button disabled={!available||quantity>=9999} aria-label={'Sumar '+row.sku} onClick={()=>update(row.sku,{quantity:String(quantity+1)})}><Plus size={16}/></button>
+                  <button disabled={rows.length===1} aria-label={'Quitar '+row.sku} onClick={()=>change(rows.filter(r=>row.sku!==r.sku))}><Trash2 size={17}/></button>
+                </fieldset>}
+                {issues.map(d=><div className={styles.problem} key={d.kind}>
+                  {d.kind==='price'&&d.unitCents!=null?
+                    <button disabled={busy||!!blocked||row.accepted!=null} className={styles.secondary}
+                      aria-label={'Aceptar precio de '+row.sku} onClick={()=>update(row.sku,{accepted:d.unitCents})}>
+                      {row.accepted!=null?'Precio aceptado':'Aceptar '+money(d.unitCents)+' c/u'}
+                    </button>:differenceText(d)}
+                </div>)}
+              </article>
+            })}
+          </section>
+        </div>
+        {below&&<button className={styles.jump} aria-label="Ver resumen" onClick={()=>{
+          summary.current?.focus({preventScroll:true});window.scrollTo({top:0});
+        }}>
+          <ArrowUp size={17}/>Ver resumen
+          <span>{dirty?'Sin guardar':total==null?'Por verificar':money(total)}</span>
+        </button>}
+      </>}
+    </div>
+  </main>;
+}

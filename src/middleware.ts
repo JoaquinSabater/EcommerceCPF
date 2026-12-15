@@ -10,6 +10,9 @@ export function middleware(request: NextRequest) {
 export const config = {
   matcher: [
     '/invitado',
+    '/invitado/seleccion',
+    '/api/invitado/seleccion',
+    '/api/invitado/arm',
     '/api/invitado/productos',
     '/api/invitado/revisar',
     '/api/invitado/confirmar',

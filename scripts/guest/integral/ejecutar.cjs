@@ -12,6 +12,7 @@ if(process.argv.includes('--galeria')&&!process.argv.includes('--fichas'))throw 
 if(process.argv.includes('--fichas')&&!process.argv.includes('--busqueda'))throw Error('Las fichas requieren --busqueda');
 const env={PATH:process.env.PATH,HOME:tmp,TMPDIR:tmp,LANG:'C',TZ:'UTC',NODE_ENV:'production',NEXT_TELEMETRY_DISABLED:'1',CI:'true',
   GUEST_CATALOG_V154:process.argv.includes('--rendimiento')?'1':'0',
+  GUEST_WHATSAPP_V155:process.argv.includes('--whatsapp')?'1':'0',
   GUEST_ERP_SHEETS:process.argv.includes('--fichas')?'1':'0',
   GUEST_GALLERY_V153:process.argv.includes('--galeria')?'1':'0',
   GUEST_SEARCH_V151:process.argv.includes('--busqueda')?'1':'0',NEXT_PUBLIC_CART_PILOT:'0',NEXT_PUBLIC_GUEST_CART:'1',GUEST_CART_ENABLED:'1',GUEST_SHOW_PRICES:'1',

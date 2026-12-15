@@ -17,7 +17,7 @@ export default function CartPilotProvider({children}: {children: ReactNode}) {
   const path = usePathname();
   // El mismo proveedor permanece montado al navegar por la tienda.
   if (path === '/prospecto-order' ||
-      (process.env.NEXT_PUBLIC_GUEST_CART === '1' && path === '/invitado')) return <>{children}</>;
+      (process.env.NEXT_PUBLIC_GUEST_CART === '1' && (path === '/invitado' || path === '/invitado/seleccion'))) return <>{children}</>;
   if (path !== '/public' && !path.startsWith('/public/')) {
     return <CartProvider>{children}</CartProvider>;
   }
