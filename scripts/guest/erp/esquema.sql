@@ -1,4 +1,4 @@
--- 1.4.0-rc.4 | 15/12/2026 | Tecnología. Solo con instalar.cjs y en copia aislada.
+-- 1.5.6 | 15/12/2026 | Tecnología. Solo con instalar.cjs y en copia aislada.
 -- La última publicación siempre reemplaza a la anterior, aun si queda retenida.
 CREATE TABLE carrito_invitado_publicacion (
   id TINYINT NOT NULL PRIMARY KEY CHECK (id=1),
@@ -69,3 +69,40 @@ CREATE SQL SECURITY INVOKER VIEW carrito_invitado_habilitacion AS
  WHERE (SELECT COUNT(*) FROM clientes_auth a WHERE a.cliente_id=c.id)=1
    AND d.comprobada<=FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000)
    AND d.vence>FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000);
+
+-- 1.5.6 · Sólo en la copia de prueba. Una decisión independiente para altas ARM.
+-- Comparte la secuencia de revisión para que una baja anule cualquier vía anterior.
+-- La tienda no modifica los dictámenes ni crea vendedores.
+CREATE TABLE carrito_invitado_arm_dictamen (
+  cliente_id BIGINT NOT NULL PRIMARY KEY CHECK (cliente_id>0),
+  serie CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+  titular CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  revision BIGINT NOT NULL CHECK (revision>0),
+  referencia VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+  auth_id BIGINT NOT NULL CHECK (auth_id>0),
+  alta_verificada TINYINT NOT NULL CHECK (alta_verificada=1),
+  condiciones_verificadas TINYINT NOT NULL CHECK (condiciones_verificadas=1),
+  primera_verificada TINYINT NOT NULL CHECK (primera_verificada=1),
+  comprobada BIGINT NOT NULL,
+  vence BIGINT NOT NULL,
+  CHECK (vence>comprobada AND vence-comprobada<=7200000),
+  CHECK (CHAR_LENGTH(TRIM(referencia))>=8)
+) ENGINE=InnoDB;
+
+CREATE SQL SECURITY INVOKER VIEW carrito_invitado_arm_habilitacion AS
+ SELECT d.cliente_id, d.serie, d.titular, d.revision, d.referencia, d.comprobada, d.vence,
+        d.auth_id, d.alta_verificada, d.condiciones_verificadas, d.primera_verificada,
+        c.vendedor_id, 0 AS recompra_verificada
+ FROM carrito_invitado_arm_dictamen d
+ JOIN carrito_invitado_revision rr ON rr.cliente_id=d.cliente_id AND rr.revision=d.revision AND rr.estado='recibida'
+ JOIN clientes c ON c.id=d.cliente_id AND c.habilitado=1 AND c.id<>2223
+    AND COALESCE(c.razon_social,'')<>'Administrador' AND c.vendedor_id IS NULL AND c.Distribuidor=0
+ JOIN clientes_auth ca ON ca.cliente_id=c.id AND ca.id=d.auth_id
+ WHERE d.alta_verificada=1 AND d.condiciones_verificadas=1 AND d.primera_verificada=1
+   AND (SELECT COUNT(*) FROM clientes_auth a WHERE a.cliente_id=c.id)=1
+   AND d.comprobada<=FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000)
+   AND d.vence>FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000)
+   AND NOT EXISTS (SELECT 1 FROM pedidos p WHERE p.cliente_id=c.id)
+   AND NOT EXISTS (SELECT 1 FROM remitos r WHERE r.cliente_id=c.id AND r.tipo_remito='normal')
+   AND NOT EXISTS (SELECT 1 FROM pedido_preliminar pp WHERE pp.cliente_id=c.id)
+   AND NOT EXISTS (SELECT 1 FROM carrito_invitado_acuses a WHERE a.cliente_id=c.id AND a.pedido_id IS NOT NULL);

@@ -6,6 +6,30 @@ const arm=require('./index.cjs');
 const fixture=require('./selecciones.json');
 const ctx={series:'a'.repeat(32),subject:'b'.repeat(32),revision:2};
 const origin='https://127.0.0.1:8443';
+const capture={prospectId:501,commerce:'f'.repeat(32),origin:'web',originRef:'d'.repeat(32)};
+test('Registro y cotización conservan los identificadores internos y el origen',()=>{
+  const first=arm.command('register',{...ctx,capture});
+  assert.deepEqual(first,{action:'register',...ctx,capture});
+  assert.deepEqual(arm.issue({...ctx,capture}).capture,first.capture);
+  for(const change of [{prospectId:0},{origin:'sin_fuente'},{commerce:null},{originRef:'x'},{sellerId:1}]){
+    for(const action of ['register','issue'])
+      assert.throws(()=>arm.command(action,{...ctx,capture:{...capture,...change}}),/CAPTURE/);
+  }
+  for(const action of ['register','issue'])
+    assert.throws(()=>arm.command(action,{...ctx,capture,accountId:41}),/ACCOUNT/);
+  assert.throws(()=>arm.command('register',ctx),/CAPTURE/);
+});
+test('Los identificadores del prospecto solo viajan en la solicitud interna',async()=>{
+  const {input,checked,issued}=setup();
+  const snapshot=arm.capture({...input,capture});
+  const result=await arm.attach({snapshot,checked,origin,secret:randomBytes(32),transport:async(_,r)=>{
+    assert.deepEqual(JSON.parse(r.body).capture,capture);
+    return issued;
+  }});
+  for(const key of [capture.commerce,capture.originRef,'prospectId','capture',ctx.series,ctx.subject]){
+    assert(!result.text.includes(key)&&!result.payload.includes(key));
+  }
+});
 function setup(){
   const start=Date.now()-100;
   const items=fixture.finalItems.map(({sku,cantidad,unitCents},i)=>({

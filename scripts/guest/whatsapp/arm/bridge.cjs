@@ -1,13 +1,27 @@
 'use strict';
-// ARM 1.25.1 → carrito 1.5.5. Servidor a servidor, transporte inyectado. Sin canal de envío.
+// ARM 1.25.1 → carrito 1.5.5 y 1.5.6. Servidor a servidor, transporte inyectado. Sin canal de envío.
 const {createHmac} = require('node:crypto');
 function assert(ok,error){if(!ok)throw new Error(error)}
 const text = (s,re) => typeof s==='string' && re.test(s);
 const positive = n => Number.isSafeInteger(n) && n>0;
-function command(action,{series,subject,revision,accountId=null,generation}){
-  assert(['issue','code','status','bind','renew','revoke'].includes(action),'ACTION');
+// Sólo el servicio que identificó al comercio completa estos metadatos. Nunca salen al chat.
+function captureFields(value){
+  const hex=/^[a-f0-9]{32}$/;
+  assert(value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===4&&
+    ['prospectId','commerce','origin','originRef'].every(k=>Object.hasOwn(value,k))&&
+    positive(value.prospectId)&&text(value.commerce,hex)&&text(value.originRef,hex)&&
+    ['web','campana','referido','organico','otro'].includes(value.origin),'CAPTURE');
+  const {prospectId,commerce,origin,originRef}=value;
+  return {prospectId,commerce,origin,originRef};
+}
+function command(action,{series,subject,revision,accountId=null,generation,capture}){
+  assert(['register','issue','code','status','bind','renew','revoke'].includes(action),'ACTION');
   assert(text(series,/^[a-f0-9]{32}$/) && text(subject,/^[a-f0-9]{32}$/) && positive(revision),'IDENTITY');
   const cmd={action,series,subject,revision};
+  if(action==='register'||(action==='issue'&&capture!==undefined)){
+    assert(accountId===null,'ACCOUNT');
+    cmd.capture=captureFields(capture);
+  }
   if(action==='issue'||action==='bind'){
     assert(positive(accountId)||action==='issue'&&accountId===null,'ACCOUNT');
     cmd.accountId=accountId;
@@ -40,7 +54,7 @@ module.exports={command,issue,signed};
 // En el ARM, capturar la revisión congelada JUSTO ANTES del nodo de PDF.
 // El vínculo de identidad y la serie provienen del chat verificado por el servidor.
 // Ninguna cantidad, identidad ni precio proviene del enlace o navegador.
-function capture({cat,requested,verifiedChat,recipient,series,subject,revision,accountId=null},now=Date.now()){
+function capture({cat,requested,verifiedChat,recipient,series,subject,revision,accountId=null,capture:source},now=Date.now()){
   assert(requested===true && verifiedChat===true && typeof recipient==='string' && recipient.length>0,'CONSENT');
   assert(cat?.request?.category==='visual122' && cat.cotizacion125===true && cat.sinPrecio===false,'QUOTE');
   assert(text(cat.listId,/^[a-f0-9]{64}$/) && positive(cat.until) && positive(cat.start)
@@ -54,7 +68,7 @@ function capture({cat,requested,verifiedChat,recipient,series,subject,revision,a
     assert(typeof articulo==='string'&&articulo.trim(),'TITLE');
     return {sku,cantidad,unitCents:centavos,title:[key.startsWith('camara-')?'Protector de cámara':'',articulo,marca,modelo].filter(Boolean).join(' ')};
   });
-  const payload=issue({series,subject,revision,accountId,items});
+  const payload=issue({series,subject,revision,accountId,items,capture:source});
   return Object.freeze({frozen:JSON.stringify(cat),body:JSON.stringify(payload),recipient});
 }
 // Generar la solicitud sólo después del segundo cotejo del ERP y de la carga del PDF.

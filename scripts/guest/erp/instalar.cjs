@@ -59,7 +59,7 @@ async function instalar(cx,automatico=false) {
       await cx.query(sql);
     }
   }
-  for(const nombre of ['carrito_invitado_lista_arm','carrito_invitado_habilitacion']) await cx.query('SELECT * FROM '+nombre+' LIMIT 0');
+  for(const nombre of ['carrito_invitado_lista_arm','carrito_invitado_habilitacion','carrito_invitado_arm_habilitacion']) await cx.query('SELECT * FROM '+nombre+' LIMIT 0');
 }
 async function local(){
   const socketPath=process.env.GUEST_TEST_SOCKET;

@@ -8,6 +8,8 @@ export type Line={sku:string;cantidad:number;unitCents:number;title:string};
 export type State={
   revision:number;version:number;accountId:number|null;items:Line[];intent:string;
   signup:boolean;edited:boolean;issued:string;generation:number;expires:number;until:number;
+  // Marca persistente para no degradar un borrador del piloto al flujo anterior.
+  arm?:{prospectId:number;authId?:number};
   otp?:{digest:string;until:number;attempts:number};revoked?:boolean;
 };
 export type Draft={serie:string;titular:string;enlace:string;state:State};
@@ -70,6 +72,8 @@ export async function findDraft(cx:ReadDB,field:'serie'|'enlace',value:string):P
   const {serie,titular,enlace,estado}=rows[0];
   const state:State=typeof estado==='string'?JSON.parse(estado):estado;
   check(ref32(serie)&&ref32(titular)&&ref64(enlace)&&ref32(state.intent)&&valid(state.version)&&valid(state.revision),'CHECK',409);
+  if(state.arm!==undefined)check(state.arm&&valid(state.arm.prospectId)&&
+    (state.accountId===null?state.arm.authId===undefined:valid(state.arm.authId)),'CHECK',409);
   state.items=parseItems(state.items,250);
   return {serie,titular,enlace,state};
 }

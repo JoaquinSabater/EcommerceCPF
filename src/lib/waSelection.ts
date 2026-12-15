@@ -1,4 +1,4 @@
-// 1.5.5 · Puente de ensayo. Sólo acepta una base local sin red y activación explícita.
+// 1.5.6 · Puente de ensayo. Sólo acepta una base local sin red y activación explícita.
 import {createHmac,randomInt} from 'node:crypto';
 import {NextRequest,NextResponse} from 'next/server';
 import type {PoolConnection,RowDataPacket} from 'mysql2/promise';
@@ -6,7 +6,9 @@ import {db} from '@/data/mysql';
 import {POST as signIn} from '@/app/api/auth/login/route';
 import {verifyAuth,isAdmin} from './auth';
 import {activeList,isGuestSku,requireGuestLab,guestRows,project} from './guestCatalog';
-import {confirmGuest,reviewGuest} from './guestOrder';
+import {confirmGuest,reviewGuest,requireArmFirst,type ArmFirst} from './guestOrder';
+import {captureOpportunity,requestOpportunity,opportunityStatus,bindOpportunity,
+  requireOpportunity,orderOpportunity} from './armOpportunity';
 import {guestAdditional,guestDifferences} from './guestDifferences';
 import {check,DAY,enabled,findDraft,intent,live,mac,parseItems,persist,Problem,receipt,
   ref32,ref64,reference,same,sha,shape,transaction,valid} from './waDraft';
@@ -17,9 +19,31 @@ const reply=(data:unknown,status=200)=>NextResponse.json(data,{status,headers});
 function failure(e:unknown){
   if(e instanceof Problem)return reply({code:e.code},e.status);
   const code=(e as {code?:string})?.code;
-  if(code && ['CHANGED','INVALID','EXPIRED','CHECK','ACCOUNT','MINIMUM','USED'].includes(code))
+  if(code && ['CHANGED','INVALID','EXPIRED','CHECK','ACCOUNT','MINIMUM','USED','LEGACY'].includes(code))
     return reply({code},code==='INVALID'?400:code==='ACCOUNT'?403:409);
   return reply({code:'UNAVAILABLE'},503);
+}
+const digitalEnabled=()=>process.env.GUEST_ARM_V156==='1';
+function withoutSeller(){
+  check(digitalEnabled()&&process.env.GUEST_ARM_WITHOUT_SELLER_V156==='1','CHECK',409);
+}
+function firstCheck(arm?:ArmFirst){
+  if(!arm)return undefined;
+  return (cx:Pick<PoolConnection,'execute'>,id:number)=>requireArmFirst(cx,id,arm);
+}
+// El acuse sigue siendo consultable al cambiar de etapa. Se comprueba la identidad
+// actual, no se reutiliza la autorización comercial vencida para generar ventas.
+async function checkReceiptOwner(cx:PoolConnection,d:Draft,orderId:number){
+  const s=d.state;
+  check(s.arm&&s.accountId&&valid(s.arm.authId),'ACCOUNT',403);
+  const [rows]=await cx.execute<RowDataPacket[]>(`SELECT c.id FROM clientes c
+    JOIN clientes_auth a ON a.cliente_id=c.id
+    WHERE c.id=? AND c.habilitado=1 AND c.id<>2223 AND COALESCE(c.razon_social,'')<>'Administrador'
+    AND c.prospecto_id=? AND a.id=? AND (SELECT COUNT(*) FROM clientes_auth WHERE cliente_id=c.id)=1 FOR SHARE`,
+    [s.accountId,s.arm.prospectId,s.arm.authId]);
+  check(rows.length===1,'ACCOUNT',403);
+  const current=await opportunityStatus(cx,d.serie,d.titular);
+  check(current&&current.accountId===s.accountId&&current.orderId===orderId,'CHECK',409);
 }
 function settings(){
   const env=process.env;
@@ -65,19 +89,45 @@ export async function armSelection(req:NextRequest){
     const signature=createHmac('sha256',secret).update(stamp+'.'+text).digest('hex');
     check(same(req.headers.get('x-cpf-signature'),signature),'DENIED',403);
     const payload=parse(text);
-    const {action,series,subject,revision,accountId}=payload;
+    const {action,series,subject,revision,accountId,capture}=payload;
     const base=['action','series','subject','revision'];
     check(ref32(series)&&ref32(subject)&&valid(revision));
-    shape(payload,base.concat(action==='issue'?['accountId','items']:action==='bind'?['accountId']:action==='renew'?['generation']:[]));
+    const digital=digitalEnabled()&&action==='issue'&&accountId===null;
+    if(action==='register')check(digitalEnabled(),'OFF',404);
+    shape(payload,base.concat(action==='issue'?(digital?['accountId','items','capture']:['accountId','items']):
+      action==='register'?['capture']:action==='bind'?['accountId']:action==='renew'?['generation']:[]));
     return await transaction(db,async cx=>{
       const now=Date.now();
       const old=await findDraft(cx,'serie',series);
-      if(old)check(old.titular===subject,'GONE',404);
+      if(old){
+        check(old.titular===subject,'GONE',404);
+        if(old.state.arm&&action!=='revoke')check(digitalEnabled(),'OFF',404);
+      }
+      if(action==='register'){
+        check(!old||(old.state.arm&&!old.state.revoked),'CHECK',409);
+        return reply({opportunity:await captureOpportunity(cx,series,subject,capture)});
+      }
       const link=(d:Draft)=>reply({revision:d.state.revision,expires:d.state.expires,url:origin+'/invitado/seleccion#'+reference(key,d)});
       if(action==='issue'){
         check(accountId===null||valid(accountId));
         const items=parseItems(payload.items,20);
         check(items.every(i=>i.title.length<=120));
+        let arm:State['arm'];
+        if(old){
+          check(!old.state.revoked,'GONE',404);
+          check(!!old.state.arm===digital,'CHECK',409);
+        }
+        if(digital){
+          // La identidad y el primer origen se cotejan incluso si el PDF ya se emitió.
+          shape(capture,['prospectId','commerce','origin','originRef']);
+          check(valid(capture.prospectId));
+          await captureOpportunity(cx,series,subject,capture);
+          arm={prospectId:capture.prospectId};
+        }else if(digitalEnabled()&&!old){
+          // Una serie registrada por un prospecto no puede volverse un carrito
+          // de cuenta existente por un segundo mensaje del adaptador.
+          check(!await opportunityStatus(cx,series,subject),'CHECK',409);
+        }
         const issued=sha(JSON.stringify({items,accountId}));
         if(old){
           if(old.state.revision===revision&&old.state.issued===issued){
@@ -110,7 +160,7 @@ export async function armSelection(req:NextRequest){
               Number(row.step)===list.prices.get(i.sku)?.step;
           }),'CHANGED',409);
         }
-        const d:Draft={serie:series,titular:subject,enlace:'',state:{revision,version:1,items,accountId,
+        const d:Draft={serie:series,titular:subject,enlace:'',state:{revision,version:1,items,accountId,arm,
           signup:false,edited:false,issued,expires:now+DAY,until:now+7*DAY,generation:1,intent:intent()}};
         d.enlace=sha(reference(key,d));
         await persist(cx,d,!old);
@@ -124,7 +174,8 @@ export async function armSelection(req:NextRequest){
       }
       check(!s.revoked&&s.until>now,'GONE',404);
       if(action==='status')return reply({revision,generation:s.generation,signup:s.signup,bound:!!s.accountId,
-        edited:s.edited,received:!!await receipt(cx,s),expires:s.expires});
+        edited:s.edited,received:!!await receipt(cx,s),expires:s.expires,
+        opportunity:s.arm?await opportunityStatus(cx,series,subject):undefined});
       if(action==='renew'){
         check(payload.generation===s.generation,'STALE',409);
         s.generation++;s.expires=Math.min(s.until,now+DAY);delete s.otp;
@@ -143,7 +194,18 @@ export async function armSelection(req:NextRequest){
       }
       check(action==='bind'&&valid(accountId));
       check(s.signup&&(!s.accountId||s.accountId===accountId),'ACCOUNT',403);
-      await enabled(cx,accountId);
+      if(s.arm){
+        const orderId=await receipt(cx,s);
+        if(orderId){
+          await checkReceiptOwner(cx,old,orderId);
+          return reply({bound:true});
+        }
+        withoutSeller();
+        const grant=await requireArmFirst(cx,accountId,{series,subject});
+        check(!s.accountId||s.arm.authId===grant.auth_id,'ACCOUNT',403);
+        await bindOpportunity(cx,series,subject,accountId);
+        s.arm.authId=grant.auth_id;
+      }else await enabled(cx,accountId);
       if(!s.accountId){s.accountId=accountId;s.version++;delete s.otp;await persist(cx,old)}
       return reply({bound:true});
     });
@@ -173,9 +235,10 @@ async function authenticate(req:NextRequest,b:Payload){
   return Number(user.id);
 }
 function view(s:State,orderId?:number){
-  return reply({revision:s.revision,version:s.version,account:s.accountId!==null,signup:s.signup,items:s.items,orderId});
+  return reply({revision:s.revision,version:s.version,account:s.accountId!==null,signup:s.signup,items:s.items,orderId,
+    digital:s.arm?true:undefined});
 }
-async function edit(cx:PoolConnection,s:State,items:unknown){
+async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
   check(Array.isArray(items)&&items.length&&items.length<=250);
   const previous=new Map(s.items.map(item=>[item.sku,item]));
   const unique=new Set<string>(),refresh:string[]=[];
@@ -191,7 +254,7 @@ async function edit(cx:PoolConnection,s:State,items:unknown){
     }
     return {sku,cantidad,unitCents};
   });
-  const prices=refresh.length?await guestAdditional(cx,s.accountId!,refresh):[];
+  const prices=refresh.length?await guestAdditional(cx,s.accountId!,refresh,firstCheck(arm)):[];
   const fresh=new Map(prices.map(p=>[p.sku,p]));
   const next:Line[]=requested.map(({sku,cantidad,unitCents})=>{
     const ref=fresh.get(sku)??previous.get(sku);
@@ -226,6 +289,7 @@ export async function customerSelection(req:NextRequest){
       const d=await findDraft(cx,'enlace',hash);
       live(d);
       const s=d.state;
+      if(s.arm)check(digitalEnabled(),'OFF',404);
       if(current.user)check(current.user.id===s.accountId,'GONE',404);
       if(loginId!==undefined)check(loginId===s.accountId,'GONE',404);
       if(action==='verify'){
@@ -241,8 +305,20 @@ export async function customerSelection(req:NextRequest){
         return session(key,d,view(s));
       }
       check(loginId||current.user||established(req,key,d),'LOGIN',401);
-      if(s.accountId)await enabled(cx,s.accountId);
       const orderId=await receipt(cx,s);
+      let arm:ArmFirst|undefined;
+      if(s.accountId&&s.arm){
+        if(orderId)await checkReceiptOwner(cx,d,orderId);
+        else{
+          withoutSeller();
+          const {serie:series,titular:subject}=d;
+          const accountId=s.accountId;
+          arm={series,subject,afterOrder:async (tx,id)=>{await orderOpportunity(tx,series,subject,accountId,id)}};
+          const grant=await requireArmFirst(cx,accountId,arm);
+          check(grant.auth_id===s.arm.authId,'ACCOUNT',403);
+          await requireOpportunity(cx,series,subject,accountId);
+        }
+      }else if(s.accountId)await enabled(cx,s.accountId);
       if(action==='open'||action==='login'){
         const result=view(s,orderId);
         return loginId?session(key,d,result):result;
@@ -254,11 +330,12 @@ export async function customerSelection(req:NextRequest){
       }
       if(action==='signup'){
         check(!s.accountId,'ACCOUNT',403);
+        if(s.arm)await requestOpportunity(cx,d.serie,d.titular);
         if(!s.signup){s.signup=true;await persist(cx,d)}
         return view(s);
       }
       if(action==='save'){
-        await edit(cx,s,b.items);
+        await edit(cx,s,b.items,arm);
         await persist(cx,d);
         return view(s);
       }
@@ -266,24 +343,26 @@ export async function customerSelection(req:NextRequest){
       const id=s.accountId;
       const selection={cartId:s.intent,items:s.items.map(({sku,cantidad})=>({sku,cantidad}))};
       if(action==='review'){
-        const differences=await guestDifferences(cx,id,s.items);
+        const differences=await guestDifferences(cx,id,s.items,firstCheck(arm));
         if(differences.length)return reply({code:'DIFFERENCES',differences},409);
-        const checked=await reviewGuest(cx,id,selection,policy);
+        const checked=await reviewGuest(cx,id,selection,policy,arm);
         if('orderId' in checked)return reply({orderId:checked.orderId});
         return reply({...checked,canConfirm:process.env.GUEST_CART_CHECKOUT==='1'});
       }
       check(action==='confirm'&&process.env.GUEST_CART_CHECKOUT==='1','OFF',404);
-      return {id,selection};
+      return {id,selection,arm};
     });
     if(outcome instanceof Response)return outcome;
-    const {id,selection}=outcome;
+    const {id,selection,arm}=outcome;
     // Comprobar de nuevo bajo el bloqueo de la misma transacción que crea el acuse.
     // Así no quedan conexiones esperando un segundo turno en el pool.
     const result=await confirmGuest(id,{...selection,proof:b.proof,expires:b.expires},policy,async cx=>{
       const d=await findDraft(cx,'enlace',hash);
       live(d);
       check(d.state.accountId===id&&d.state.version===b.version&&d.state.intent===selection.cartId,'STALE',409);
-    });
+      check(!!arm===!!d.state.arm,'CHECK',409);
+      if(arm)check(d.serie===arm.series&&d.titular===arm.subject,'CHECK',409);
+    },arm);
     return reply(result);
   }catch(e){return failure(e)}
 }

@@ -9,10 +9,23 @@ const {ficha}=require('../erp/lista.test.cjs'),{publicar}=require('../erp/lista.
 const products=finalItems.map(({sku,unitCents})=>({sku,unit_cents:unitCents,step:1}));
 const ref=()=>randomBytes(16).toString('hex');
 const trace=(...args)=>console.log('PASS ·',...args);
-async function seed(pool){
+const arm156=process.env.GUEST_ARM_V156==='1';
+async function laboratorio(pool){
   const [[db]]=await pool.query('SELECT DATABASE() AS base, @@global.skip_networking AS offline');
   assert.equal(Number(db.offline),1);assert.match(db.base,/^tienda_[a-f0-9]{16}$/);
+}
+async function seed(pool){
+  await laboratorio(pool);
   await pool.query(fs.readFileSync(path.join(__dirname,'ensayo.sql'),'utf8'));
+  if(arm156){
+    // Dos variantes del contrato, sólo sobre la base efímera creada por servidor.cjs.
+    await pool.query('ALTER TABLE clientes MODIFY vendedor_id INT NULL, ADD prospecto_id BIGINT NULL');
+    const ddl=fs.readFileSync(path.join(__dirname,'../arm156/oportunidad.sql'),'utf8');
+    for(const sql of ddl.replace(/^\s*--[^\n]*/gm,'').split(';').map(s=>s.trim()).filter(Boolean)){
+      assert(/^CREATE (?:TABLE|SQL SECURITY INVOKER VIEW) arm_/.test(sql));
+      await pool.query(sql);
+    }
+  }
   await pool.query('INSERT INTO articulos (codigo_interno,modelo,item_id,precio_venta,ubicacion,es_pesificado,stock_actual,code) VALUES ?',
     [products.map(({sku,unit_cents})=>[sku,sku,3,unit_cents/100,'SALA',0,22,sku])]);
   await pool.query('INSERT INTO ensayo_stock VALUES ?',[products.map(({sku})=>[sku,22,2])]);
@@ -30,7 +43,77 @@ async function change(pool,difference){
     assert.equal(result.estado,'activa');
   }finally{cx.release()}
 }
-async function run({origin,account,password,pool}){
+async function comprobarEtapa(armPost,command,stage,accountId=null,orderId=null){
+  const status=await armPost(command('status'));
+  assert.equal(status.bound,accountId!==null);
+  assert.equal(status.received,orderId!==null);
+  const o=status.opportunity;
+  assert.equal(o.captor,'ARM_CAPTACION_DIGITAL');
+  assert.equal(o.stage,stage);
+  assert.equal(o.accountId,accountId);
+  assert.equal(o.orderId,orderId);
+  assert.equal(o.converted,false);
+  assert(typeof o.nextAction==='string'&&o.nextAction.trim().length>0);
+}
+async function verificarAlta({pool,ids,armPost,command,crearCuenta}){
+  await laboratorio(pool);
+  const {capture,series,subject}=ids;
+  const bind=command('bind',{accountId:41});
+  const retenido=async(status,code)=>{
+    assert.equal((await armPost(bind,status)).code,code);
+    await comprobarEtapa(armPost,command,'alta_solicitada');
+    const [[row]]=await pool.execute("SELECT JSON_LENGTH(estado,'$.items') n FROM carrito_wa_borradores WHERE serie=?",[series]);
+    assert.equal(Number(row.n),20);
+    const [[ack]]=await pool.query('SELECT COUNT(*) n FROM carrito_invitado_acuses');
+    assert.equal(Number(ack.n),0);
+  };
+  await comprobarEtapa(armPost,command,'alta_solicitada');
+  // La solicitud del interesado no crea ni habilita cuentas. Se simulan las
+  // decisiones operativas de fuentes separadas sobre un cliente nuevo.
+  await crearCuenta();
+  const entrada=await pool.getConnection();
+  try{
+    const ficha={prospecto_id:capture.prospectId,revision:2,estado:'presentada'};
+    const alta={prospecto_id:capture.prospectId,revision:2,comercio:capture.commerce,titular:subject,
+      cliente_id:41,referencia:ref(),vence:Date.now()+3600000,administracion:1,ventas:1,identidad:1};
+    assert.equal(await require('../arm156/alta.cjs').registrarAlta(entrada,ficha,alta),'registrada');
+  }finally{entrada.release()}
+  const dictamen=async(revision,revocar=false)=>{
+    const cx=await pool.getConnection();
+    try{
+      const {registrarPrimera}=require('../erp/arm.cjs');
+      const result=await registrarPrimera(cx,revocar?{cliente_id:41,revision,revocar}:{serie:series,titular:subject,cliente_id:41,auth_id:3,referencia:ref(),
+        revision,alta_verificada:1,condiciones_verificadas:1,primera_verificada:1,comprobada:Date.now()-1000,vence:Date.now()+3600000});
+      assert.equal(result,revocar?'revocada':'verificada');
+    }finally{cx.release()}
+  };
+  await dictamen(1);
+  await retenido(409,'CHECK'); // esquema original de pedido_preliminar con vendedor obligatorio
+  const [[none]]=await pool.query('SELECT COUNT(*) n FROM pedido_preliminar');
+  assert.equal(Number(none.n),0);
+  trace('Primera compra ARM. El esquema que exige vendedor bloquea la operación. Se conservan los 20 códigos, sin asignación, pedido ni acuse.');
+  // El segundo escenario sólo modela un ERP de prueba compatible. No se
+  // distribuye un cambio de esquema para aplicar en una base real.
+  await pool.query('ALTER TABLE pedido_preliminar MODIFY vendedor_id INT NULL, MODIFY cliente_id INT NULL');
+  await armPost(command('bind',{accountId:39}),403);
+  await dictamen(2,true);
+  await retenido(403,'ACCOUNT');
+  await dictamen(3);
+  await pool.execute('UPDATE arm_altas_verificadas SET ventas=0 WHERE prospecto_id=?',[capture.prospectId]);
+  await retenido(403,'ACCOUNT');
+  await pool.execute('UPDATE arm_altas_verificadas SET ventas=1 WHERE prospecto_id=?',[capture.prospectId]);
+  const [legacy]=await pool.execute('INSERT INTO pedido_preliminar (cliente_id,vendedor_id,prospecto_id) VALUES(NULL,NULL,?)',[capture.prospectId]);
+  await retenido(409,'LEGACY');
+  const [clean]=await pool.execute('DELETE FROM pedido_preliminar WHERE id=? AND cliente_id IS NULL AND vendedor_id IS NULL AND prospecto_id=?',[legacy.insertId,capture.prospectId]);
+  assert.equal(clean.affectedRows,1);
+  trace('Habilitación retenida sin dictamen o sin verificación comercial. Un preliminar anterior pendiente de conciliación impide duplicar el pedido.');
+  await armPost(bind);await armPost(bind);
+  await comprobarEtapa(armPost,command,'habilitada',41);
+  const [queue]=await pool.execute('SELECT etapa,proxima_accion,convertido,vendedor_id FROM arm_bandeja WHERE prospecto_id=?',[capture.prospectId]);
+  assert.deepEqual(queue,[{etapa:'habilitada',proxima_accion:'retomar_seleccion',convertido:0,vendedor_id:null}]);
+  trace('Alta sintética posterior a la solicitud y vínculo reintentado con cliente nuevo sin vendedor. Seguimiento activo y sin conversión comercial.');
+}
+async function run({origin,account,password,pool,crearCuenta}){
   assert.match(origin,/^https:\/\/127\.0\.0\.1:\d+$/);
   const endpoint='/api/invitado/seleccion',secret=process.env.GUEST_ARM_SECRET;
   const count=async()=>Number((await pool.query('SELECT COUNT(*) n FROM pedido_preliminar'))[0][0].n);
@@ -49,6 +132,7 @@ async function run({origin,account,password,pool}){
     request.on('error',reject);request.end(config.body);
   });
   const ids={series:ref(),subject:ref(),revision:2};
+  if(arm156)ids.capture={prospectId:501,commerce:ref(),origin:'campana',originRef:ref()};
   const browser=await chromium.launch({executablePath:process.env.CHROME_TEST_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     headless:true,args:['--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check']});
   let stage='emisión',foreign=0,errors=0;
@@ -105,16 +189,41 @@ async function run({origin,account,password,pool}){
       const doc=JSON.parse(outgoing.payload).document;
       assert.equal(doc.id,'123456');assert.equal(doc.caption,outgoing.text);
       assert.equal(issued.url,doc.caption.split('\n').at(-1));
+      if(arm156)assert(![ids.capture.commerce,ids.capture.originRef,ids.subject,ids.series,'ARM_CAPTACION_DIGITAL']
+        .some(value=>outgoing.payload.includes(value)),'El mensaje no debe incluir los identificadores internos.');
       return {...issued,linkInDocument:doc.caption.split('\n').at(-1)};
     };
     await pool.execute("UPDATE ensayo_stock SET fisico=2 WHERE sku='PROTEC18'");
     await armPost(initial,409);
     await pool.execute("UPDATE ensayo_stock SET fisico=22 WHERE sku='PROTEC18'");
     trace('Un agotado entre la cotización y el enlace detiene la emisión completa.');
+    if(arm156){
+      const register=arm.command('register',{...ids,revision:1});
+      for(let i=0;i<2;i++){
+        const {opportunity}=await armPost(register);
+        assert.equal(opportunity.captor,'ARM_CAPTACION_DIGITAL');
+        assert.equal(opportunity.stage,'prospecto');
+        assert.equal(opportunity.converted,false);
+      }
+      const [[drafts]]=await pool.query('SELECT COUNT(*) n FROM carrito_wa_borradores');
+      assert.equal(Number(drafts.n),0);
+      assert.equal(await count(),0);
+      trace('Captación digital previa al carrito. Reintento de registro sin crear borradores, pedidos ni conversiones.');
+    }
     const first=await replay(1);
     const latest=await replay(2);
     assert.notEqual(first.url,latest.url);
     assert.equal((await armPost(arm.issue(ids))).url,latest.url);
+    const command=(a,args={})=>arm.command(a,{...ids,...args});
+    if(arm156){
+      assert.equal((await armPost(arm.issue({...ids,capture:{...ids.capture,originRef:ref()}}),409)).code,'CHECK');
+      assert.equal((await armPost(arm.issue({...ids,series:ref(),capture:{...ids.capture,prospectId:502}}),409)).code,'CHECK');
+      await comprobarEtapa(armPost,command,'prospecto');
+      const [opp]=await pool.query('SELECT prospecto_id,comercio,captador,origen,origen_ref,canal FROM arm_oportunidades');
+      assert.deepEqual(opp,[{prospecto_id:501,comercio:ids.capture.commerce,captador:'ARM_CAPTACION_DIGITAL',
+        origen:'campana',origen_ref:ids.capture.originRef,canal:'whatsapp'}]);
+      trace('Una oportunidad por comercio. El captador ARM conserva el origen de campaña y el canal WhatsApp pese a cambios y reintentos.');
+    }
     await armPost(initial,409);
     const link=latest.linkInDocument;
     assert.equal(link,latest.url);
@@ -128,7 +237,6 @@ async function run({origin,account,password,pool}){
     assert.equal(await p.locator('article').count(),0);
     trace('ARM → propuesta firmada. Se rechazan 21 líneas, duplicados y firma ajena. La revisión 2 reemplaza a la 1. Vista previa sin productos.');
     stage='verificación y alta';
-    const command=(a,args={})=>arm.command(a,{...ids,...args});
     const {code}=await armPost(command('code'));
     await armPost(command('code'),429);
     await post(p,{ref:key,action:'verify',code:'00000000'},401);
@@ -155,8 +263,11 @@ async function run({origin,account,password,pool}){
     assert.equal(await count(),0);
     trace('Móvil 390 px. Los 20 códigos coinciden con el PDF. Verificación única en el chat simulado, edición guardada, cambio obsoleto rechazado, alta solicitada sin pedido.');
     stage='alta y recuperación en otro equipo';
-    await armPost(command('bind',{accountId:39}),403);
-    await armPost(command('bind',{accountId:37}));
+    if(arm156)await verificarAlta({pool,ids,armPost,command,crearCuenta});
+    else{
+      await armPost(command('bind',{accountId:39}),403);
+      await armPost(command('bind',{accountId:37}));
+    }
     await post(p,{ref:key,action:'open'},401);
     const desktop=await create(1360);
     await desktop.goto(link);await btn(desktop,'Ingresar').waitFor();
@@ -169,7 +280,7 @@ async function run({origin,account,password,pool}){
     let draft=await post(desktop,{ref:key,action:'open'});
     assert.deepEqual(draft.items,original.items);
     assert.equal(draft.account,true);assert.equal(await count(),0);
-    const other=await armPost(arm.issue({...ids,series:ref(),subject:ref(),accountId:38}));
+    const other=await armPost(arm.issue({series:ref(),subject:ref(),revision:2,accountId:38}));
     await post(desktop,{action:'open',ref:other.url.split('#')[1]},401);
     await post(desktop,{action:'login',ref:other.url.split('#')[1],cuil:account,password},404);
     trace('Se recuperan las 20 líneas y la edición en otro navegador después del alta verificada. Otro titular no ve la propuesta.');
@@ -259,15 +370,23 @@ async function run({origin,account,password,pool}){
     assert(repeated.every(x=>x.orderId===recovered.orderId));
     assert.equal((await armPost(command('status'))).received,true);
     const [orders]=await pool.query('SELECT id,cliente_id,vendedor_id FROM pedido_preliminar');
-    assert.deepEqual(orders,[{id:recovered.orderId,cliente_id:37,vendedor_id:1}]);
+    const clienteId=arm156?41:37;
+    assert.deepEqual(orders,[{id:recovered.orderId,cliente_id:clienteId,vendedor_id:arm156?null:1}]);
     const [ack]=await pool.query('SELECT pedido_id, cliente_id FROM carrito_invitado_acuses');
-    assert.deepEqual(ack,[{pedido_id:recovered.orderId,cliente_id:37}]);
+    assert.deepEqual(ack,[{pedido_id:recovered.orderId,cliente_id:clienteId}]);
     const [detail]=await pool.query('SELECT pedido_preliminar_id,articulo_codigo_interno AS sku,cantidad_solicitada AS cantidad,precio_unitario FROM pedido_preliminar_detalle ORDER BY sku');
     assert.deepEqual(detail.map(row=>[row.pedido_preliminar_id,row.sku,row.cantidad,Math.round(Number(row.precio_unitario)*100)]),
       finalItems.map(row=>[recovered.orderId,row.sku,row.cantidad,row.unitCents]));
     assert.equal(detail.reduce((a,r)=>a+r.cantidad,0),83);
     assert.equal(detail.reduce((a,r)=>a+Math.round(Number(r.precio_unitario)*100)*r.cantidad,0),20500);
-    trace('Respuesta perdida después de guardar. Acuse recuperado en el móvil. Reintentos desde ambos equipos. Un único preliminar, titular y vendedor correctos, 20/20 líneas, 83 unidades, USD 205,00.');
+    if(arm156){
+      await comprobarEtapa(armPost,command,'pedido_preliminar',41,recovered.orderId);
+      const [registered]=await pool.query('SELECT id,vendedor_id FROM clientes WHERE prospecto_id=501');
+      assert.deepEqual(registered,[{id:41,vendedor_id:null}]);
+      const [queue]=await pool.query('SELECT etapa,convertido,cliente_id,pedido_id,vendedor_id FROM arm_bandeja WHERE prospecto_id=501');
+      assert.deepEqual(queue,[{etapa:'pedido_preliminar',convertido:0,cliente_id:41,pedido_id:recovered.orderId,vendedor_id:null}]);
+      trace('Respuesta perdida y reintentos desde dos dispositivos. Un cliente nuevo sin vendedor, un preliminar y un acuse, 20/20 líneas, 83 unidades, USD 205,00. Sin pago ni conversión comercial.');
+    }else trace('Respuesta perdida después de guardar. Acuse recuperado en el móvil. Reintentos desde ambos equipos. Un único preliminar, titular y vendedor correctos, 20/20 líneas, 83 unidades, USD 205,00.');
     stage='vencimiento y renovación';
     await pool.execute("UPDATE carrito_wa_borradores SET estado=JSON_SET(estado,'$.expires',1) WHERE serie=?",[ids.series]);
     await post(desktop,{action:'open',ref:key},404);

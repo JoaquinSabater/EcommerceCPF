@@ -13,10 +13,10 @@ const ejecutar=(programa,...args)=>{
   const res=spawnSync(programa,args,{cwd:raiz,env,stdio:'inherit',timeout:360000});
   if(res.status!==0)throw Error('Ensayo incompleto en '+args.join(' '));
 };
-ejecutar(node,'--test',...pruebas.map(f=>'scripts/'+f),'scripts/guest/erp/lista.test.cjs');
+ejecutar(node,'--test',...pruebas.map(f=>'scripts/'+f),'scripts/guest/erp/lista.test.cjs','scripts/guest/erp/arm.test.cjs');
 for(const archivo of ['acceso','catalogo','rutas']) ejecutar(node,'scripts/guest/'+archivo+'.cjs');
 ejecutar(node,'node_modules/typescript/bin/tsc','--noEmit','--incremental','false');
 console.log('PASS · TypeScript sin errores');
-for(const archivo of ['erp/prueba','erp/variantes','transaccion','protectores-20']) ejecutar('python3','scripts/guest/mysql/aislado.py','scripts/guest/'+archivo+'.cjs');
+for(const archivo of ['erp/prueba','erp/variantes','erp/primera','transaccion','protectores-20']) ejecutar('python3','scripts/guest/mysql/aislado.py','scripts/guest/'+archivo+'.cjs');
 ejecutar(node,'scripts/guest/integral/ejecutar.cjs');
 console.log('PASS · Ensayo de carrito ERP completo. Sin publicación.');

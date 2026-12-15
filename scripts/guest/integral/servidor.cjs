@@ -35,6 +35,8 @@ async function base(){
   }finally{await cx.end()}
 }
 const whatsapp=process.env.GUEST_WHATSAPP_V155==='1';
+const arm156=process.env.GUEST_ARM_V156==='1';
+assert(!arm156||whatsapp);
 async function seed(pool,password){
   for(const file of ['scripts/guest/mysql/esquema.sql','scripts/cart-links.sql','scripts/guest-orders.sql']){
     const statements=read(path.join(root,file)).replace(/^\s*--[^\n]*/gm,'').split(';').map(x=>x.trim()).filter(Boolean);
@@ -50,11 +52,11 @@ async function seed(pool,password){
   await pool.query('ALTER TABLE clientes ADD cuit_dni VARCHAR(15), ADD nombre VARCHAR(32), ADD apellido VARCHAR(32), ADD email VARCHAR(64), ADD telefono VARCHAR(24)');
   await pool.query("UPDATE clientes SET cuit_dni=LPAD(id,11,'0'), nombre='Cliente', apellido='Sintético', email='ensayo@local.invalid',telefono='';");
   await pool.query('ALTER TABLE clientes_auth ADD password_hash VARCHAR(100), ADD email_verified TINYINT NOT NULL DEFAULT 1');
-  await pool.execute('UPDATE clientes_auth SET password_hash=? WHERE cliente_id=37',[await bcrypt.hash(password,8)]);
+  if(!arm156)await pool.execute('UPDATE clientes_auth SET password_hash=? WHERE cliente_id=37',[await bcrypt.hash(password,8)]);
   assert.equal(Number((await pool.query('SELECT COUNT(*) n FROM pedido_preliminar'))[0][0].n),0);
 }
 async function run(){
-  const password=randomBytes(18).toString('hex'),account='00000000037';
+  const password=randomBytes(18).toString('hex'),account=arm156?'00000000041':'00000000037';
   process.env.JWT_SECRET=randomBytes(32).toString('hex');
   const pool=await base();
   let shop,serve,origin;
@@ -103,7 +105,15 @@ async function run(){
     assert.equal(process.cwd(),data);
     console.log('PASS · HTTPS local listo. Inicio con verificación de contraseña y cuenta de ensayo.');
     if(whatsapp){
-      await require('../whatsapp/ensayo.cjs').run({origin,account,password,pool});
+      // En el escenario digital se crea la cuenta de prueba después de la solicitud de alta.
+      const crearCuenta=async()=>{
+        assert(arm156);
+        const [[prev]]=await pool.execute('SELECT COUNT(*) n FROM clientes WHERE id=41 OR cuit_dni=?',[account]);
+        assert.equal(Number(prev.n),0);
+        await pool.execute("INSERT INTO clientes(id,habilitado,razon_social,vendedor_id,cuit_dni,nombre,apellido,email,telefono,prospecto_id) VALUES(41,1,'Comercio de ensayo',NULL,?,'Cliente','Sintético','prueba@local.invalid','',501)",[account]);
+        await pool.execute('INSERT INTO clientes_auth(id,cliente_id,password_hash) VALUES(3,41,?)',[await bcrypt.hash(password,8)]);
+      };
+      await require('../whatsapp/ensayo.cjs').run({origin,account,password,pool,crearCuenta});
       for(const route of ['POST /api/invitado/arm 200','POST /api/invitado/seleccion 200']){
         assert(api[route]>=1,'Falta '+route);
       }

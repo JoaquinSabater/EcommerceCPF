@@ -12,7 +12,10 @@ function fail(code:'INVALID'|'ACCOUNT'|'CHECK'|'CHANGED'):never{
   throw Object.assign(new Error(code),{code});
 }
 
-async function inspect(db:DB,id:number,skus:string[]){
+// La alternativa de primera compra es exclusiva del servidor. No se aceptan
+// permisos enviados por el navegador ni se reutilizan datos entre solicitudes.
+type FirstCheck=(db:DB,id:number)=>Promise<{vence:number;vendedor_id:null;recompra_verificada:0}>;
+async function inspect(db:DB,id:number,skus:string[],first?:FirstCheck){
   if(!Array.isArray(skus)||!skus.length||skus.length>250||new Set(skus).size!==skus.length||
      !skus.every(isGuestSku))fail('INVALID');
   if(!positive(id)||id===2223)fail('ACCOUNT');
@@ -21,15 +24,24 @@ async function inspect(db:DB,id:number,skus:string[]){
   const reader=createCartReader(db);
   const account=await reader.loadAccount(id);
   if(!account)fail('ACCOUNT');
-  const [permissions]=await db.execute<RowDataPacket[]>(
-    'SELECT alta_verificada, condiciones_verificadas, recompra_verificada, vence, revision, auth_id, vendedor_id, referencia '+
-    'FROM carrito_invitado_habilitacion WHERE cliente_id=? LIMIT 2',[id]);
-  const flags=permissions[0];
-  if(permissions.length!==1||flags.alta_verificada!==1||flags.condiciones_verificadas!==1||
-    ![0,1].includes(flags.recompra_verificada)||!positive(Number(flags.revision))||
-    !positive(Number(flags.auth_id))||!positive(Number(flags.vendedor_id))||
-    typeof flags.referencia!=='string'||flags.referencia.length<8||
-    !positive(Number(flags.vence))||Date.now()>=Number(flags.vence))fail('ACCOUNT');
+  let validUntil:number;
+  if(first){
+    if(process.env.GUEST_ARM_V156!=='1'||process.env.GUEST_ARM_WITHOUT_SELLER_V156!=='1')fail('ACCOUNT');
+    const verified=await first(db,id);
+    if(verified.vendedor_id!==null||verified.recompra_verificada!==0)fail('ACCOUNT');
+    validUntil=verified.vence;
+  }else{
+    const [permissions]=await db.execute<RowDataPacket[]>(
+      'SELECT alta_verificada, condiciones_verificadas, recompra_verificada, vence, revision, auth_id, vendedor_id, referencia '+
+      'FROM carrito_invitado_habilitacion WHERE cliente_id=? LIMIT 2',[id]);
+    const flags=permissions[0];
+    if(permissions.length!==1||flags.alta_verificada!==1||flags.condiciones_verificadas!==1||
+      ![0,1].includes(flags.recompra_verificada)||!positive(Number(flags.revision))||
+      !positive(Number(flags.auth_id))||!positive(Number(flags.vendedor_id))||
+      typeof flags.referencia!=='string'||flags.referencia.length<8)fail('ACCOUNT');
+    validUntil=Number(flags.vence);
+  }
+  if(!positive(validUntil)||Date.now()>=validUntil)fail('ACCOUNT');
   const status=new Map<string,{title:string;step:number;unitCents:number;available:number}>();
   for(let i=0;i<skus.length;i+=20){
     const rows=await reader.publicStatus(account,skus.slice(i,i+20));
@@ -41,14 +53,14 @@ async function inspect(db:DB,id:number,skus:string[]){
       status.set(row.codigo_interno,{title:label.description,step:ref.step,unitCents:ref.cents,available:row.stock_real});
     }
   }
-  if(Date.now()>=Math.min(list.until,Number(flags.vence)))fail('CHECK');
+  if(Date.now()>=Math.min(list.until,validUntil))fail('CHECK');
   return status;
 }
 
-export async function guestDifferences(db:DB,id:number,items:Line[]):Promise<GuestDifference[]>{
+export async function guestDifferences(db:DB,id:number,items:Line[],first?:FirstCheck):Promise<GuestDifference[]>{
   if(!Array.isArray(items)||items.some(l=>!l||!positive(l.cantidad)||l.cantidad>9999||
       !positive(l.unitCents)||l.unitCents>2147483647))fail('INVALID');
-  const status=await inspect(db,id,items.map(l=>l.sku));
+  const status=await inspect(db,id,items.map(l=>l.sku),first);
   const changes:GuestDifference[]=[];
   for(const {sku,cantidad,unitCents} of items){
     const item=status.get(sku);
@@ -61,8 +73,8 @@ export async function guestDifferences(db:DB,id:number,items:Line[]):Promise<Gue
 }
 
 // Alta explícita de líneas por código. Lote indivisible, sin recorte ni sustitución.
-export async function guestAdditional(db:DB,id:number,skus:string[]):Promise<(Line & {title:string})[]>{
-  const status=await inspect(db,id,skus);
+export async function guestAdditional(db:DB,id:number,skus:string[],first?:FirstCheck):Promise<(Line & {title:string})[]>{
+  const status=await inspect(db,id,skus,first);
   return skus.map(sku=>{
     const item=status.get(sku);
     // El borrador requiere títulos íntegros. No truncar una marca o un modelo.

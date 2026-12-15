@@ -6,7 +6,7 @@ import Combine from './Combine';
 import styles from './selection.module.css';
 
 type Item={sku:string;title:string;cantidad:number;unitCents:number};
-type Draft={version:number;revision:number;account:boolean;signup:boolean;items:Item[]};
+type Draft={version:number;revision:number;account:boolean;signup:boolean;items:Item[];digital?:boolean};
 type Edit={sku:string;title:string;quantity:string;unitCents?:number;accepted?:number};
 type Difference={sku:string;kind:'stock'|'price'|'step'|'unavailable';unitCents?:number;step?:number};
 type Review={proof:string;expires:number;minimumCents:number;totalCents:number;canConfirm:boolean;
@@ -17,6 +17,7 @@ const valid=(qty:string)=>/^[1-9]\d{0,3}$/.test(qty);
 const tips:Record<string,string>={
   CHECK:'No pudimos validar todos los datos. Revisá los códigos o consultanos por WhatsApp.',
   ACCOUNT:'Necesitás una cuenta habilitada para confirmar. Consultanos por WhatsApp.',
+  LEGACY:'Encontramos un pedido anterior para revisar. Conservamos tu selección. Consultanos por WhatsApp antes de volver a confirmar.',
   MINIMUM:'Revisá el importe mínimo de compra.',
   CHANGED:'El pedido cambió. Volvé a revisarlo antes de confirmar.',
   EXPIRED:'La revisión venció. Volvé a revisar el pedido.',
@@ -247,7 +248,9 @@ export default function Selection(){
               <button className={styles.primary} disabled={busy} onClick={()=>send('review',{version})}>Revisar pedido<ArrowRight size={18}/></button>
               <p>{differences.length?'Resolvé los cambios indicados para actualizar el importe.':'Al revisar, verificamos precios y disponibilidad. El envío se calcula aparte.'}</p>
             </>:<>
-              {draft.signup?<p className={styles.success} role="status">Alta solicitada. Cuando te habiliten, ingresá con tu cuenta.</p>:<>
+              {draft.signup?<p className={styles.success} role="status">{draft.digital
+                ?'Alta solicitada. Conservamos tu selección mientras verificamos tus datos. Cuando tu cuenta esté habilitada, ingresá para revisar y confirmar el pedido.'
+                :'Alta solicitada. Cuando te habiliten, ingresá con tu cuenta.'}</p>:<>
                 <p>Para confirmar necesitás una cuenta habilitada. Pedir el alta conserva tu selección.</p>
                 <button className={styles.primary} disabled={busy} onClick={()=>send('signup',{version})}>Solicitar alta</button>
               </>}
