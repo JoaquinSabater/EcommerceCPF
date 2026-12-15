@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import type {GuestProduct} from '@/lib/guestCatalog';
 import type {DesignOption} from '@/lib/guestDesigns';
+import type {GuestQuick} from '@/lib/guestQuick';
 
 type Page = {
   products: (GuestProduct & {detail?:number})[];
@@ -9,11 +10,13 @@ type Page = {
   picks: GuestProduct[]; next: string|null;
   revision: string; groups: string[]; aclaracion: string[];
   designs?:DesignOption[];
+  quick?:GuestQuick;
 };
 type Result={
   load:'loading'|'loaded'|'failed'; revision:string; rows:GuestProduct[]; all:GuestProduct[];
   groups:string[]; options:string[]; more:string|null; updated:boolean; key:string;
   family:string; designs:DesignOption[];
+  quick?:GuestQuick;
 };
 const empty:Result={load:'loading',revision:'',rows:[],all:[],groups:[],options:[],more:null,updated:false,key:'',family:'',designs:[]};
 
@@ -30,7 +33,7 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
     if(!enabled||!ready)return;
     const ctrl=new AbortController();
     const current=()=>!ctrl.signal.aborted;
-    set(prev=>({...prev,load:'loading',key,options:[],rows:cursor?prev.rows:[],more:null,updated:false}));
+    set(prev=>({...prev,load:'loading',key,quick:undefined,options:[],rows:cursor?prev.rows:[],more:null,updated:false}));
     async function run(pointer:string|null,refreshed=false):Promise<void>{
       const requested=selection.current;
       const r=await fetch('/api/invitado/productos',{
@@ -64,8 +67,15 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
         const all=new Map(rows.map(p=>[p.sku,p]));
         if(all.size!==rows.length)return {...prev,load:'failed',more:null};
         for(const p of page.picks)if(!all.has(p.sku))all.set(p.sku,p);
+        // Las sugerencias pueden estar fuera de la página. Nunca reemplazan
+        // el precio o el detalle de un artículo ya cotejado para el carrito.
+        const quick=page.quick;
+        if(quick){
+          const suggested=[...quick.top,...quick.more,...quick.alternatives.flatMap(a=>a.options)];
+          for(const p of suggested)if(!all.has(p.sku)&&!rechecked.has(p.sku))all.set(p.sku,p);
+        }
         return {key,load:'loaded',rows,all:[...all.values()],revision:page.revision,
-          family:familia,designs:page.designs??[],
+          family:familia,designs:page.designs??[],quick,
           groups:page.groups,options:page.aclaracion,more:page.next,updated:refreshed};
       });
     }
@@ -79,5 +89,6 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
   function next(){
     if(result.more&&result.key===key)begin({key,cursor:result.more});
   }
-  return {...result,designs:result.family===familia&&result.load!=='failed'?result.designs:[],next};
+  return {...result,quick:result.key===key&&result.load==='loaded'?result.quick:undefined,
+    designs:result.family===familia&&result.load!=='failed'?result.designs:[],next};
 }

@@ -54,6 +54,19 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   await button('Comprar como invitado').waitFor();
   await p.getByText('20 códigos · 83 unidades').waitFor();
   await p.getByText('USD 205,00',{exact:true}).waitFor();
+  if(process.env.GUEST_QUICK_V160==='1'){
+    const buscar=p.getByRole('searchbox',{name:'Buscar en la selección'});
+    await buscar.fill('PROTEC11');
+    await p.getByText('1 de 20 artículos. El resumen incluye el pedido completo.').waitFor();
+    assert.equal(await p.locator('[data-sku]').count(),1);
+    assert.equal(await p.locator('[data-sku]').getAttribute('data-sku'),'PROTEC11');
+    await p.getByText('USD 205,00',{exact:true}).waitFor();
+    await p.locator('[data-quick-progress]').filter({hasText:'Alcanzaste el mínimo'}).waitFor();
+    await buscar.fill('');
+    await p.locator('[data-sku]').nth(19).waitFor();
+    assert.equal(await p.locator('[data-sku]').count(),20);
+    console.log('PASS · WhatsApp. Filtro local del enlace verificado, mínimo y total de los 20 códigos sin alterar la selección.');
+  }
   await button('Comprar como invitado').click();
   await title('Datos para tu pedido').waitFor();
   assert.equal(await p.locator('input[type=password]').count(),0);

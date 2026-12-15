@@ -5,6 +5,11 @@ import type {GuestProduct} from './guestCatalog';
 
 export type DesignOption={key:string;title:string;image:string|null};
 
+export function guestDesignKey(family:string,id:number){
+  if(!Number.isSafeInteger(id)||id<1)throw Error('Diseño sin identificar');
+  return createHash('sha256').update(JSON.stringify(['diseno',family,id])).digest('hex').slice(0,32);
+}
+
 export async function guestDesigns(index:ReadonlyMap<string,GuestProduct>,itemOf:ReadonlyMap<string,number>,
   family:string,stock:ReadonlyMap<string,boolean>,check:(skus:string[])=>Promise<void>){
   const variants=new Map<number,GuestProduct[]>();
@@ -29,7 +34,7 @@ export async function guestDesigns(index:ReadonlyMap<string,GuestProduct>,itemOf
   for(const [id,list] of variants){
     const p=list.find(row=>stock.get(row.sku));
     if(!p)continue;
-    const key=createHash('sha256').update(JSON.stringify(['diseno',family,id])).digest('hex').slice(0,32);
+    const key=guestDesignKey(family,id);
     if(seen.has(key))throw Error('Diseños ambiguos');
     seen.add(key);
     keys.set(id,key);

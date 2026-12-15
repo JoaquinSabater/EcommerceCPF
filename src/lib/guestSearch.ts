@@ -33,7 +33,8 @@ const hash=(data:unknown)=>createHash('sha256').update(JSON.stringify(data)).dig
 // permisos ni stock. Cualquier cambio de precio, texto, foto o visibilidad
 // invalida la proyección masiva. Cada consulta vuelve a verificar las fuentes.
 type List=Awaited<ReturnType<typeof activeList>>;
-function projectRows(rows:RowDataPacket[],list:List,priced:boolean,identify:boolean){
+function projectRows(rows:RowDataPacket[],list:List,priced:boolean,identify:boolean,
+  designKey?:(family:string,id:number)=>string){
   const itemOf=new Map<string,number>();
   const index=new Map<string,GuestProduct>();
   const seen=new Set<string>();
@@ -44,6 +45,7 @@ function projectRows(rows:RowDataPacket[],list:List,priced:boolean,identify:bool
     if(!ref||ref.cents!==Number(r.unit_cents)||ref.step!==Number(r.step))continue;
     const product=project(r,priced);
     if(product){
+      if(designKey)product.designKey=designKey(product.category,Number(r.item_id));
       index.set(product.sku,product);
       if(identify)itemOf.set(product.sku,Number(r.item_id));
     }
@@ -65,10 +67,11 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
   const withSheets=process.env.GUEST_ERP_SHEETS==='1';
   const withGallery=withSheets&&process.env.GUEST_GALLERY_V153==='1';
   const withDesigns=designsEnabled();
-  const key=reuse?hash([list.tag,priced,withSheets,withGallery,withDesigns,rows]):'';
+  const quick=process.env.GUEST_QUICK_V160==='1'?await import('./guestQuick'):undefined;
+  const key=reuse?hash([list.tag,priced,withSheets,withGallery,withDesigns,!!quick,rows]):'';
   const priorPage=reuse?cache.get(db):undefined;
   const cached=priorPage?.key===key?priorPage:undefined;
-  const base=cached?.base??projectRows(rows,list,priced,withSheets||withDesigns);
+  const base=cached?.base??projectRows(rows,list,priced,withSheets||withDesigns,quick?.guestDesignKey);
   const {itemOf,all}=base;
   const sheets=withSheets?await (await import('./guestSheets')).readSheets(db,itemOf.values(),
     withGallery?(await import('./guestImages')).guestImages:undefined):null;
@@ -132,9 +135,13 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
   const picks=query.seleccion.flatMap(k=>stock.get(k)?[{...index.get(k)!}]:[]);
   const products=found.slice(0,pageSize).map(p=>({...p}));
   const next=found.length>pageSize?mark+'.'+products[pageSize-1].sku:null;
+  const help=quick?await quick.guestQuick(db,{
+    family:query.familia??'',selected:query.seleccion,priced,candidates,index,stock,check,
+    exact:productos.find(p=>p.sku===query.q.trim().toUpperCase())?.sku,
+  }):undefined;
   if(Date.now()>=list.until)throw Error('Publicación vencida');
   const result={revision,products,next,aclaracion,picks,groups:groups.slice(),
-    ...(strip?{designs:strip.options}:{})};
+    ...(strip?{designs:strip.options}:{}),...(help?{quick:help}:{})};
   if(!sheets||!withGallery)return result;
   // Solo el contenido de las tarjetas visibles, una vez por ítem en la página.
   // Los sinónimos y todas las referencias internas quedan en el servidor.

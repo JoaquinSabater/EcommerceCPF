@@ -1,5 +1,6 @@
 'use client';
 import GuestCheckout from '../GuestCheckout';
+import {QuickProgress} from '../QuickAdvice';
 import {pendingNotice,pendingRequest,type Progress} from '../pendingRequest';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
@@ -52,11 +53,14 @@ export default function Selection(){
   const [review,setReview]=useState<Review|null>(null);
   const [order,setOrder]=useState<number|null>(null);
   const [blocked,setBlocked]=useState<'stale'|'uncertain'|null>(null);
+  const [lookup,find]=useState('');
 
   function clear(){
+    find('');
     setRows([]);setDraft(null);setDirty(false);setDifferences([]);setReview(null);setOrder(null);setBlocked(null);
   }
   function showDraft(data:Draft){
+    find('');
     setView('draft');setDraft(data);setRows(editable(data));setDirty(false);
     setReview(null);setDifferences([]);setBlocked(null);
   }
@@ -97,6 +101,7 @@ export default function Selection(){
       }
       if(action==='confirm')throw Error();
       if(action==='review'){
+        find('');
         if(!Array.isArray(data.lines)||!data.proof||!data.lines.length||!Number.isSafeInteger(data.totalCents))throw Error();
         setReview(data);setDifferences([]);return;
       }
@@ -188,6 +193,16 @@ export default function Selection(){
   const total=review?.totalCents??(invalid||rows.some(row=>row.unitCents==null)?null:
     rows.reduce((sum,row)=>sum+Number(row.quantity)*(row.accepted??row.unitCents!),0));
   const version=draft?.version;
+  // Buscar dentro del enlace verificado sin copiarlo al catálogo público.
+  // El guardado, los importes y la conformidad siempre usan todas las líneas.
+  const quick=process.env.NEXT_PUBLIC_GUEST_QUICK_V160==='1';
+  const filterable=quick&&!review&&!blocked&&!differences.length&&!invalid&&rows.length>1;
+  const fold=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const tokens=fold(lookup.trim()).split(/\s+/);
+  const visible=filterable&&lookup.trim()?rows.filter(r=>{
+    const name=fold(r.sku+' '+r.title);
+    return tokens.every(t=>name.includes(t));
+  }):rows;
   const save=()=>send('save',{version,items:rows.map(r=>({sku:r.sku,cantidad:Number(r.quantity),
     ...(r.accepted!=null?{unitCents:r.accepted}:{})}))});
   const access=<form onSubmit={login} className={styles.access}>
@@ -243,6 +258,8 @@ export default function Selection(){
             <h2>{review?'Total a confirmar':dirty?'Subtotal estimado':differences.length?'Subtotal anterior':'Subtotal'}</h2>
             <strong aria-live="polite">{total===null?'Por verificar':money(total)}</strong>
             <p>{rows.length} {rows.length===1?'código':'códigos'}{!invalid&&' · '+units+(units===1?' unidad':' unidades')}</p>
+            {quick&&draft.digital&&!draft.account&&!review&&!blocked&&!differences.length&&total!==null&&
+              <QuickProgress amount={total} minimum={20000}/>}
             {blocked?<button className={styles.primary} disabled={busy} onClick={()=>send('open')}>
               {blocked==='uncertain'?'Comprobar mi pedido':'Recargar selección'}</button>:
             review?<>
@@ -284,7 +301,12 @@ export default function Selection(){
               <input aria-label="Código de artículo" name="sku" type="text" maxLength={30} placeholder="Código de artículo" required/>
               <button className={styles.secondary} disabled={busy||rows.length>=250}><Plus size={16}/>Agregar</button>
             </form>}
-            {rows.map(row=>{
+            {filterable&&<div className={styles.lookup}>
+              <input type="search" aria-label="Buscar en la selección" placeholder="Buscar modelo o código" value={lookup}
+                maxLength={120} onChange={e=>find(e.target.value)}/>
+              {lookup.trim()&&<p role="status">{visible.length} de {rows.length} artículos. El resumen incluye el pedido completo.</p>}
+            </div>}
+            {visible.map(row=>{
               const quote=review?.lines.find(line=>line.sku===row.sku);
               const issues=differences.filter(d=>row.sku===d.sku);
               const cents=quote?.cents??row.accepted??row.unitCents;

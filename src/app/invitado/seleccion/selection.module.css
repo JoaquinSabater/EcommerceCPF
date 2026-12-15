@@ -54,6 +54,8 @@
 .page .alert,.issueList{background:#fff2e4;color:#7e330f}
 .page .success{background:#e1f4eb;color:#16533e}
 .list{min-width:0;padding:0 14px}
+.lookup{padding:12px 0;border-bottom:1px solid var(--line)}
+.lookup p{margin-top:6px}
 .add{display:flex;gap:9px;padding-block:15px;border-bottom:1px solid var(--line)}
 .add .secondary{width:auto}
 .issueList{margin-top:14px}

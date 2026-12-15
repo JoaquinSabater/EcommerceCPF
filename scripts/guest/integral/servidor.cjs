@@ -60,6 +60,7 @@ async function seed(pool,password){
     await require('../arm1510/maestros.cjs')(pool);
     await require('../arm158/instalar.cjs').banco(pool);
   }
+  if(process.env.GUEST_QUICK_V160==='1')await require('./rapido.cjs').seed(pool);
   if(!arm156)await pool.execute('UPDATE clientes_auth SET password_hash=? WHERE cliente_id=37',[await bcrypt.hash(password,8)]);
   assert.equal(Number((await pool.query('SELECT COUNT(*) n FROM pedido_preliminar'))[0][0].n),0);
 }

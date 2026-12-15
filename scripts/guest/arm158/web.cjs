@@ -33,13 +33,15 @@ async function run({page,origin,pool}){
   assert.equal(process.env.GUEST_PENDING_V158,'1');
   assert.equal(page.viewportSize().width,390);
   await preparar(pool);
+  const rapido=process.env.GUEST_QUICK_V160==='1'?require('../integral/rapido.cjs'):null;
+  if(rapido)await rapido.variantes(pool);
   const query=async(q,args=[])=>(await pool.execute(q,args))[0];
   const count=async()=>Number((await query('SELECT COUNT(*) n FROM pedido_preliminar'))[0].n);
   const before=await count();
   const button=name=>page.getByRole('button',{name,exact:true});
   const title=name=>page.getByRole('heading',{name,exact:true});
   const field=name=>page.locator('[name="'+name+'"]');
-  const card=page.locator('.gridCards article').first();
+  const card=page.locator(rapido?'.gridCards article, [data-quick-sku]':'.gridCards article').first();
   const capture=async file=>page.screenshot({path:path.join(__dirname,'../whatsapp/'+file+'.png'),animations:'disabled'});
   const values=[...Object.values(parcial),...Object.values(completo)].filter(v=>typeof v==='string'&&v.length>5);
   const containsData=s=>values.some(v=>s.includes(v)||s.includes(encodeURIComponent(v))||s.includes(encodeURIComponent(v).replaceAll('%20','+')));
@@ -50,9 +52,11 @@ async function run({page,origin,pool}){
       if(url.origin===origin)return r.fallback();
       // Único recurso remoto admisible, resuelto siempre en memoria sin salir al CDN.
       if(url.origin==='https://res.cloudinary.com'&&req.resourceType()==='image'&&req.method()==='GET'&&
-        !url.search&&url.pathname.endsWith('/productos/3/portada/muestra_3.jpg')&&
+        !url.search&&(url.pathname.endsWith('/productos/3/portada/muestra_3.jpg')||
+          (rapido&&url.pathname.endsWith('/productos/1581/portada/alba.jpg')))&&
         !containsData(JSON.stringify(req.headers()))){
-        return r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><circle cx="50" cy="40" r="30" fill="#bacad9"/></svg>'});
+        return r.fulfill({contentType:'image/svg+xml',body:rapido?rapido.foto(url.pathname):
+          '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><circle cx="50" cy="40" r="30" fill="#bacad9"/></svg>'});
       }
     }
     blocked++;
@@ -69,9 +73,14 @@ async function run({page,origin,pool}){
     if(!await page.locator('aside.shown').count())await button('Abrir carrito').click();
   }
   async function review(selection,profile){
-    const cart={cartId:randomBytes(16).toString('hex'),items:selection,until:Date.now()+3600000};
-    await page.evaluate(data=>sessionStorage.setItem('cpf.invitado.v1',JSON.stringify(data)),cart);
-    await page.reload();
+    if(rapido&&selection.length===20&&profile===parcial){
+      // El carrito que pasa a la ficha y al ERP es el que se cargó desde cero en la interfaz.
+      await rapido.run({page,origin,pool,capture});
+    }else{
+      const cart={cartId:randomBytes(16).toString('hex'),items:selection,until:Date.now()+3600000};
+      await page.evaluate(data=>sessionStorage.setItem('cpf.invitado.v1',JSON.stringify(data)),cart);
+      await page.reload();
+    }
     await open();
     await button('Comprar como invitado').click();
     await title('Datos para tu pedido').waitFor();

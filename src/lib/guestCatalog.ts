@@ -15,6 +15,8 @@ export type GuestProduct = {
   commercial?: string;
   images?: string[];
   cents?: number;
+  /** Identidad opaca del ítem dentro de la subcategoría, solo en pedido rápido. */
+  designKey?: string;
 };
 
 const PAGE_SIZE = 100;

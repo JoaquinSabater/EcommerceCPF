@@ -2,10 +2,12 @@
 import GuestCheckout from './GuestCheckout';
 import {pendingNotice,pendingRequest,type Progress} from './pendingRequest';
 import {useState,useMemo,useEffect,useRef} from 'react';
-import {Check,ChevronRight,Expand,LockKeyhole,Minus,Package,Plus,Search,ShoppingBag,Trash2,X} from 'lucide-react';
+import {Check,ChevronRight,Expand,LayoutGrid,List,LockKeyhole,Minus,Package,Plus,Search,ShoppingBag,Trash2,X} from 'lucide-react';
 import type {GuestProduct} from '@/lib/guestCatalog';
 import type {GuestDifference} from '@/lib/guestDifferences';
 import GuestGallery from './GuestGallery';
+import QuickList from './QuickList';
+import {QuickAdvice,QuickProgress} from './QuickAdvice';
 import GuestDesigns from './GuestDesigns';
 import {useGuestResults} from './useGuestResults';
 import styles from './guest.module.css';
@@ -38,21 +40,42 @@ function Photo({product:p}:{product?:GuestProduct}){
   return p?.image&&!failed?<img loading="lazy" alt={p.description} src={p.image} onError={()=>fail(true)}/>:
     <span className="noPhoto"><Package size={26}/>Sin foto</span>;
 }
-function Quantity({qty,step,label,set}:{qty:number;step:number;label:string;set:(n:number)=>void}){
+function Quantity({qty,step,label,set,fast=false,error='',invalid}:{
+  qty:number;step:number;label:string;set:(n:number)=>void;fast?:boolean;
+  error?:string;invalid?:(message:string)=>void;
+}){
   const [draft,edit]=useState<string|null>(null);
-  const apply=(n:number)=>{edit(null);set(n)};
-  return <div className="quantity">
-    <button aria-label={'Restar '+label} onClick={()=>apply(qty-step)}>{qty===step?<Trash2 size={16}/>:<Minus size={16}/>}</button>
+  const apply=(n:number)=>{
+    edit(null);
+    if(fast&&(!Number.isInteger(n)||n<0||n>9999||n%step)){
+      invalid?.(step===10?'Usá múltiplos de 10 entre 0 y 9990.':'Usá números enteros de 0 a 9999.');
+      return;
+    }
+    set(n);
+  };
+  return <><div className="quantity">
+    <button aria-label={'Restar '+label} disabled={!qty} onClick={()=>apply(qty-step)}>{qty===step?<Trash2 size={16}/>:<Minus size={16}/>}</button>
     <input aria-label={'Cantidad de '+label} type="text" inputMode="numeric" value={draft??String(qty)}
       onFocus={e=>e.currentTarget.select()} onChange={e=>edit(e.target.value)}
-      onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur()}}
+      aria-invalid={!!error} enterKeyHint={fast?'next':undefined}
+      onKeyDown={e=>{
+        if(e.key!=='Enter')return;
+        e.preventDefault();
+        const field=e.currentTarget;
+        if(fast&&/^\d{1,4}$/.test(field.value)&&Number(field.value)%step===0){
+          const fields=Array.from(field.closest('.browse')?.querySelectorAll<HTMLInputElement>('[data-quick-sku] input:enabled')??[]);
+          const next=fields[fields.indexOf(field)+1];
+          if(next){next.focus();return}
+        }
+        field.blur();
+      }}
       onBlur={()=>{
         if (draft===null || draft==='') { edit(null); return; }
         // No transformar signos, decimales o pegados largos en otra cantidad válida.
         apply(/^\d{1,4}$/.test(draft) ? Number(draft) : NaN);
       }}/>
     <button aria-label={'Sumar '+label} disabled={qty+step>9999} onClick={()=>apply(qty+step)}><Plus size={17}/></button>
-  </div>;
+  </div>{error&&<small data-quick-error="" role="alert">{error} Se mantuvo la cantidad anterior.</small>}</>;
 }
 const errors:Record<string,string>={
   ACCOUNT:'Para confirmar necesitás una cuenta habilitada. Podés pedir el alta por WhatsApp. Tu selección sigue guardada.',
@@ -122,8 +145,13 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     return ()=>window.removeEventListener('pageshow',returned);
   },[key,guestMode,recovery]);
   const advanced=smart&&!demo;
+  const quickEnabled=advanced&&process.env.NEXT_PUBLIC_GUEST_QUICK_V160==='1';
+  const [fast,setFast]=useState(false);
+  const [rejected,markRejected]=useState<Record<string,string>>({});
+  const invalidCodes=Object.keys(rejected);
   const designs=advanced&&process.env.NEXT_PUBLIC_GUEST_DESIGNS_V158==='1';
   const result=useGuestResults(advanced,cart,filter,subcategory,kind,retry,designs?design:'');
+  const quick=quickEnabled?result.quick:undefined;
   const load=advanced?result.load:legacyLoad;
   const catalog=advanced?result.all:legacy;
   useEffect(()=>{
@@ -172,10 +200,11 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const units=lines.reduce((sum,line)=>sum+line.cantidad,0);
   const missing=lines.some(l=>!byCode.has(l.sku));
   const wrongPack=advanced&&lines.some(l=>l.cantidad%(byCode.get(l.sku)?.step??1)!==0);
-  const cannotReview=missing||wrongPack||(compare&&advanced&&load==='failed');
+  const cannotReview=missing||wrongPack||!!invalidCodes.length||(compare&&advanced&&load==='failed');
   const priced=lines.every(l=>byCode.get(l.sku)?.cents!==undefined);
   const amount=lines.reduce((sum,l)=>sum+l.cantidad*(byCode.get(l.sku)?.cents??0),0);
   function save(next:Cart,edited?:string) {
+    if(!edited)markRejected({});
     report(prior=>edited?prior.filter(d=>d.sku!==edited):[]);store(next);
     try{
       if(next.items.length) sessionStorage.setItem(key,JSON.stringify(next));
@@ -194,7 +223,10 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
       invalid('Usá números enteros en múltiplos de '+step+' hasta 9999 unidades.');return;
     }
     if(detail)warnDetail('');
-    if (lines.find(l=>l.sku===sku)?.cantidad===cantidad) { say(''); return; }
+    if(Object.hasOwn(rejected,sku))markRejected(prior=>{
+      const next={...prior};delete next[sku];return next;
+    });
+    if ((lines.find(l=>l.sku===sku)?.cantidad??0)===cantidad) { say(''); return; }
     let items=lines.filter(l=>l.sku!==sku);
     if(cantidad) items=items.length===lines.length?[...items,{sku,cantidad}]:lines.map(l=>l.sku===sku?{sku,cantidad}:l);
     if(items.length>250){invalid('El carrito admite hasta 250 artículos distintos.');return}
@@ -287,13 +319,15 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     window.addEventListener('keydown',onKey);
     return ()=>window.removeEventListener('keydown',onKey);
   },[drawer]);
-  function stepper(p:GuestProduct,qty:number){
+  function stepper(p:GuestProduct,qty:number,rapid=false){
     if(advanced&&qty%p.step!==0){
       const next=Math.min(Math.ceil(qty/p.step),Math.floor(9999/p.step))*p.step;
       return <><small role="alert">Tenés {qty}. Ahora se vende de a {p.step}.</small>
         <button className="link" onClick={()=>change(p.sku,next)}>Cambiar a {next} unidades</button></>;
     }
-    return <Quantity step={p.step} qty={qty} label={p.description+' · '+p.sku} set={n=>change(p.sku,n)}/>;
+    return <Quantity fast={rapid} step={p.step} qty={qty} label={p.description+' · '+p.sku}
+      error={rapid?rejected[p.sku]:undefined} invalid={message=>markRejected(prev=>({...prev,[p.sku]:message}))}
+      set={n=>change(p.sku,n)}/>;
   }
   useEffect(()=>{
     if(!cart?.items.length || recheck || uncertain || busy) return;
@@ -310,7 +344,14 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const refreshing=advanced&&load==='loading';
   const frozen=busy||!!review||uncertain||recheck||refreshing;
   const priceSummary=review?money(review.totalCents):advanced&&(cannotReview||(issues.length>0&&refreshing))?'A verificar':priced?money(amount):'Al ingresar';
+  const progress=quick&&priced&&!cannotReview&&!issues.length&&!frozen&&!order&&units>0?quick:undefined;
   const count=units.toLocaleString('es-AR')+(units===1?' unidad':' unidades');
+  const carousel=designs&&subcategory&&<GuestDesigns key={subcategory} options={result.designs}
+    value={design} onChange={setDesign} pending={load!=='loaded'}/>;
+  const invalidNotice=invalidCodes.length>0&&<div role="alert" className="notice">
+    Cantidad inválida en {invalidCodes.join(', ')}. Corregila o conservá las cantidades anteriores.
+    <div><button type="button" className="link" onClick={()=>markRejected({})}>Mantener cantidades anteriores</button></div>
+  </div>;
   function guestDone(id:number,next?:Progress){
     setStage(next);
     markGuest(true);done(id);preview(null);setUndo(null);save(fresh());say('');checkout(false);open(true);
@@ -322,7 +363,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
       return pendingRequest({...body,source:'web',cartId:cart.cartId,items:cart.items});
     }}
     onDone={guestDone} onClose={()=>{checkout(false);open(true)}}/>;
-  return <main className={styles.shop} data-paged={advanced?'yes':'no'}>
+  return <main className={styles.shop} data-paged={advanced?'yes':'no'} data-fast={quickEnabled&&fast}>
     {demo&&<div className="demo">Demostración · Datos de prueba · Sin conexión a la tienda</div>}
     <header><div className="wrap top">
       <div className="brand"><img alt="" src="/logo_orange_on_transparent.png"/><strong>cellphonefree</strong></div>
@@ -332,21 +373,36 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     <div className="wrap layout">
       <section className="browse" inert={drawer && typeof window!=='undefined' && window.matchMedia('(max-width: 900px)').matches}>
         <h1>Armá tu pedido</h1>
-        <p>Primera compra desde USD 200 en mercadería. {guestMode?'Podés enviar tu pedido como invitado.':'Solo necesitás una cuenta habilitada para confirmar.'}</p>
+        <p>Primera compra desde USD 200 en mercadería. {!fast&&(guestMode?'Podés enviar tu pedido como invitado.':'Solo necesitás una cuenta habilitada para confirmar.')}</p>
+        {quickEnabled&&<div className={styles.view} role="group" aria-label="Vista del catálogo">
+          <button type="button" aria-pressed={!fast} onClick={()=>setFast(false)}><LayoutGrid size={17}/>Ver productos</button>
+          <button type="button" aria-pressed={fast} onClick={()=>setFast(true)}><List size={18}/>Pedido rápido</button>
+        </div>}
         <label className="search"><Search size={21}/><input type="search" placeholder="Buscar por producto, marca, modelo o código" aria-label="Buscar artículos"
           maxLength={120} value={filter} onChange={e=>{search(e.target.value);setKind('');limit(24)}}/></label>
         <div className="filters" role="group" aria-label="Filtrar por subcategoría">{['',...groups].map(g=><button key={g} aria-pressed={subcategory===g} onClick={()=>{choose(g);setDesign('');setKind('');limit(24)}}>{g||'Todos'}</button>)}</div>
-        {designs&&subcategory&&<GuestDesigns key={subcategory} options={result.designs}
-          value={design} onChange={setDesign} pending={load!=='loaded'}/>}
+        {fast&&carousel?(result.designs.length>0||design?<details className={styles.designFilter} key={subcategory}>
+          <summary>Diseño · {design?result.designs.find(d=>d.key===design)?.title??'Revisar filtro':'Todos ('+result.designs.length+')'}</summary>
+          {carousel}
+        </details>:null):carousel}
         {advanced&&result.options.length>0&&<div className="clarify">
           <strong>¿Qué querés proteger?</strong>
           <div className="filters">{result.options.map(k=><button key={k} onClick={()=>setKind(k)}>{k==='camara'?'Cámara':k==='pantalla'?'Pantalla':'Funda'}</button>)}</div>
         </div>}
         {advanced&&kind&&<button className="link" onClick={()=>setKind('')}>{kind==='camara'?'Cámara':kind==='pantalla'?'Pantalla':'Funda'} · Cambiar tipo</button>}
         {advanced&&result.updated&&<p role="status">El catálogo se actualizó. Conservamos tu selección y volvimos al inicio.</p>}
-        <div className="found" aria-live="polite">{advanced&&result.more?'Mostrando ':''}{filtered.length} {filtered.length===1?'producto':'productos'}{load==='loading'?' · Cargando…':''}</div>
+        {invalidNotice}
+        {quick&&<QuickAdvice data={quick} catalog={byCode} lines={lines} disabled={frozen||!cart}
+          specific={!!(filter.trim()||design||kind)}
+          add={p=>change(p.sku,p.step)}/>}
+        <div className="found" aria-live="polite">{advanced&&result.more?'Mostrando ':''}{filtered.length} {filtered.length===1?'producto':'productos'}{load==='loading'?' · Cargando…':''}
+          {quickEnabled&&fast&&filtered.length>0&&<small> · Ingresá cantidades por modelo</small>}</div>
         {load==='failed'&&<p role="alert">No pudimos completar el catálogo. <button className="link" onClick={()=>reload(n=>n+1)}>Reintentar</button></p>}
-        {load==='loaded'&&!filtered.length&&(!advanced||!result.options.length)&&<p>No encontramos artículos. <button className="link" onClick={resetFilters}>Ver todos</button></p>}
+        {load==='loaded'&&!filtered.length&&(!advanced||!result.options.length)&&<p>
+          {quick?.alternatives.length?'Sin disponibilidad para esta búsqueda.':'No encontramos artículos.'} <button className="link" onClick={resetFilters}>Ver todos</button></p>}
+        {quickEnabled&&fast?<QuickList rows={filtered} lines={lines} money={money}
+          controls={(p,n)=><fieldset disabled={frozen||!cart}>{stepper(p,n,true)}</fieldset>}
+          inspect={(p,opener)=>{warnDetail('');inspect({sku:p.sku,opener})}}/>:
         <div className="gridCards">{filtered.slice(0,advanced?filtered.length:page).map(p=>{
           const n=lines.find(l=>l.sku===p.sku)?.cantidad;
           return <article key={p.sku} className={n?'selected':''}>
@@ -364,7 +420,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
               <fieldset disabled={frozen||!cart}>{n?stepper(p,n):<button className="add" onClick={()=>change(p.sku,p.step)}><Plus size={18}/> {p.step===10?'Agregar 10':'Agregar'}</button>}</fieldset>
             </div>
           </article>
-        })}</div>
+        })}</div>}
         {advanced&&result.more&&load==='loaded'&&<button className="more" onClick={result.next}>Ver más productos</button>}
         {!advanced&&filtered.length>page&&<button className="more" onClick={()=>limit(page+24)}>Ver más productos</button>}
       </section>
@@ -375,6 +431,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         {!local&&<p role="alert">Tu navegador no permite guardar la selección. Habilitá el almacenamiento antes de salir.</p>}
         {advanced&&undo&&!frozen&&<button className="link" onClick={()=>{if(locked.current)return;save({...fresh(),items:undo});setUndo(null);say('');reload(n=>n+1)}}>Deshacer último cambio</button>}
         {notice&&<div className="notice" role="alert">{notice}</div>}
+        {invalidNotice}
         {(uncertain||recheck)&&!demo&&<a className="link" href="/admin/pedidos">Consultar Mis pedidos</a>}
         {order?<div className="empty" role="status"><Check size={33}/><h3>{demo?'Prueba completada':(guestOrder?'Pedido preliminar · Nº ':'Pedido recibido · Nº ')+order}</h3>
           <p>{demo?'No se envió ningún pedido.':guestOrder?pendingNotice(stage):'Registramos tu pedido preliminar para su procesamiento.'}</p>
@@ -401,6 +458,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
           })}</div>
           {missing&&!review&&!recheck&&load==='loaded'&&<p role="alert">Quitá los artículos que ya no están disponibles para continuar.</p>}
           <div className="total"><span>Subtotal</span><b>{priceSummary}</b></div>
+          {progress&&<QuickProgress amount={amount} minimum={progress.minimumCents} benefits={progress.benefits}/>}
           {recheck?<button disabled={busy} className="action" onClick={()=>submit('revisar')}>Verificar envío anterior</button>:review?<><p>Precios con IVA incluido. Envío aparte. Confirmar envía un pedido preliminar y no genera un cobro.</p>
             {review.minimumCents>review.totalCents&&<p className="notice">Te faltan {money(review.minimumCents-review.totalCents)} para el mínimo de {money(review.minimumCents)}.</p>}
             {!review.canConfirm&&<p>La tienda está en modo de prueba. El envío está deshabilitado.</p>}
@@ -419,7 +477,11 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         </>}
       </aside>
     </div>
-    {(!!units||!!order)&&!drawer&&<button className="fixedCart" onClick={()=>open(true)}><ShoppingBag size={20}/>{order?'Ver resultado':'Ver carrito · '+count}<b>{order?'':priceSummary}</b></button>}
+    {(!!units||!!order)&&!drawer&&<button className="fixedCart" onClick={()=>open(true)}><ShoppingBag size={20}/>
+      <span>{order?'Ver resultado':'Ver carrito · '+count}
+        {progress?.minimumCents&&amount<progress.minimumCents?
+          <small>Faltan {money(progress.minimumCents-amount)} para la primera compra</small>:null}
+      </span><b>{order?'':priceSummary}</b></button>}
     {item&&detail&&<GuestGallery key={item.sku} product={item} opener={detail.opener} close={()=>inspect(null)}
       price={item.cents===undefined?undefined:money(item.cents)} quantity={chosen} error={detailError}>
       <fieldset disabled={frozen||!cart}>
