@@ -110,3 +110,14 @@
 }
 
 @media(max-width:365px){.shop :global(.bag){font-size:12px;padding:6px 8px;gap:4px}.shop :global(.brand){font-size:18px}.shop :global(.search) input::placeholder{font-size:11px}}
+.shop[data-paged=yes] :global(.clarify){background:#e6f1fc;border-radius:12px;color:#173e67;padding:14px;margin-top:12px}
+.shop[data-paged=yes] :global(.clarify) :global(.filters){margin-top:6px}
+.shop[data-paged=yes] :global(.rows){max-height:max(120px,calc(100dvh - 430px));overflow:auto;overscroll-behavior:contain;scroll-padding:12px}
+@media(max-width:900px){
+  .shop[data-paged=yes] :global(.rows){max-height:max(100px,calc(91dvh - 424px - env(safe-area-inset-bottom)))}
+  .shop[data-paged=yes] :global(.total){padding-top:9px}
+  .shop[data-paged=yes] :global(.action){margin-top:10px}
+}
+.shop :global(.photo) :global(.inspect){position:absolute;inset:0;width:100%;height:100%;align-items:flex-end;justify-content:flex-end;border-radius:10px}
+.shop :global(.inspect) svg{box-sizing:content-box;padding:6px;border:1px solid var(--line);border-radius:50%;background:#fffffff0;color:var(--ink);box-shadow:0 2px 5px #14263d0d}
+.shop :global(.inspect):hover svg{background:var(--ink);color:white}

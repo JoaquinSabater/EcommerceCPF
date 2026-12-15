@@ -11,9 +11,10 @@ export const formatModeloDisplay = (
   dolar: number, 
   getPrecioConDescuento: (precio: number) => number
 ) => {
-  const marcaModelo = articulo.marca_nombre 
+  const nombre = articulo.marca_nombre
     ? `${articulo.marca_nombre} ${articulo.modelo}` 
     : articulo.modelo;
+  const marcaModelo = articulo.codigo_interno ? `${nombre} · ${articulo.codigo_interno}` : nombre;
   
   const precioOriginalUsd = Number(articulo.precio_venta || 0);
   let precioConDescuentoUsd: number;

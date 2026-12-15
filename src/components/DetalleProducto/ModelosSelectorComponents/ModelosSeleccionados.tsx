@@ -14,7 +14,7 @@ interface ModelosSeleccionadosProps {
   dolar: number;
   getPrecioConDescuento: (precio: number) => number;
   isDistribuidor: () => boolean;
-  onRemoveSeleccionado: (modelo: string) => void;
+  onRemoveSeleccionado: (codigo: string) => void;
   onAddToCart: () => void;
   sugerenciaActual: string;
 }
@@ -94,7 +94,8 @@ export default function ModelosSeleccionados({
                 </div>
                 <button
                   className="text-red-500 hover:text-red-700 hover:underline text-sm font-medium"
-                  onClick={() => onRemoveSeleccionado(s.articulo.modelo)}
+                  aria-label={`Quitar ${displayInfo.marcaModelo}`}
+                  onClick={() => onRemoveSeleccionado(s.articulo.codigo_interno)}
                 >
                   Quitar
                 </button>

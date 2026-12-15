@@ -1,0 +1,79 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+import type {GuestProduct} from '@/lib/guestCatalog';
+
+type Page = {
+  products: (GuestProduct & {detail?:number})[];
+  details?: Pick<GuestProduct,'commercial'|'images'>[];
+  picks: GuestProduct[]; next: string|null;
+  revision: string; groups: string[]; aclaracion: string[];
+};
+type Result={
+  load:'loading'|'loaded'|'failed'; revision:string; rows:GuestProduct[]; all:GuestProduct[];
+  groups:string[]; options:string[]; more:string|null; updated:boolean; key:string;
+};
+const empty:Result={load:'loading',revision:'',rows:[],all:[],groups:[],options:[],more:null,updated:false,key:''};
+
+export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|null,
+  q:string, familia:string, tipo:string, retry:number){
+  const [result,set]=useState<Result>(empty);
+  const [request,begin]=useState<{key:string;cursor:string}|null>(null);
+  const selection=useRef<string[]>([]);
+  useEffect(()=>{selection.current=cart?.items.map(l=>l.sku)??[]},[cart]);
+  const ready=!!cart;
+  const key=JSON.stringify([q,familia,tipo,retry]);
+  const cursor=request?.key===key?request.cursor:null;
+  useEffect(()=>{
+    if(!enabled||!ready)return;
+    const ctrl=new AbortController();
+    const current=()=>!ctrl.signal.aborted;
+    set(prev=>({...prev,load:'loading',key,options:[],rows:cursor?prev.rows:[],more:null,updated:false}));
+    async function run(pointer:string|null,refreshed=false):Promise<void>{
+      const requested=selection.current;
+      const r=await fetch('/api/invitado/productos',{
+        method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({q,familia,tipo,cursor:pointer??undefined,seleccion:requested}),
+        signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(20000)])
+      });
+      if(!current())return;
+      if(pointer&&r.status===409){
+        // Evitar que una elección de la página anterior quede fuera de la nueva respuesta.
+        set(prev=>({...prev,rows:[],all:[],more:null}));
+        return run(null,true);
+      }
+      if(!r.ok)throw Error();
+      const page:Page=await r.json();
+      const visible=page.products.map(({detail,...p})=>{
+        if(detail===undefined)return p;
+        const sheet=page.details?.[detail];
+        if(!sheet||typeof sheet.commercial!=='string'||!Array.isArray(sheet.images))throw Error();
+        return {...p,commercial:sheet.commercial,images:sheet.images};
+      });
+      if(!current())return;
+      set(prev=>{
+        const append=pointer!==null&&prev.revision===page.revision&&prev.key===key;
+        if(pointer&&!append)return {...prev,load:'failed',more:null};
+        // La versión identifica la lista y las fichas. El stock puede haber cambiado.
+        // Mantener la línea en el carrito, pero no su precio o disponibilidad anterior.
+        const rechecked=new Set(requested);
+        for(const p of page.picks)rechecked.delete(p.sku);
+        const rows=append?[...prev.rows.filter(p=>!rechecked.has(p.sku)),...visible]:visible;
+        const all=new Map(rows.map(p=>[p.sku,p]));
+        if(all.size!==rows.length)return {...prev,load:'failed',more:null};
+        for(const p of page.picks)if(!all.has(p.sku))all.set(p.sku,p);
+        return {key,load:'loaded',rows,all:[...all.values()],revision:page.revision,
+          groups:page.groups,options:page.aclaracion,more:page.next,updated:refreshed};
+      });
+    }
+    const timer=setTimeout(()=>run(cursor).catch(()=>{
+      if(current())set(prev=>({...prev,load:'failed',more:null}));
+    }),q&&!cursor?180:0);
+    return ()=>{ctrl.abort();clearTimeout(timer)};
+  },[enabled,ready,q,familia,tipo,key,cursor]);
+  // El cursor de una búsqueda anterior no vale al volver al mismo texto.
+  useEffect(()=>{begin(prev=>prev?.key===key?prev:null)},[key]);
+  function next(){
+    if(result.more&&result.key===key)begin({key,cursor:result.more});
+  }
+  return {...result,next};
+}

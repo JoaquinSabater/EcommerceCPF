@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { EyeIcon, EyeSlashIcon, ExclamationTriangleIcon} from '@heroicons/react/24/outline';
 import { confirmDialog } from '@/lib/swal';
+import { guestSignupLink } from '@/lib/guestSignup';
 import { captureReference, destinationAfterLogin, forgetReference, reviewPath, verifiedClient } from '@/components/cartReference';
 export const dynamic = 'force-dynamic';
 
@@ -22,6 +23,7 @@ export default function LoginPage() {
   const params = useSearchParams();
   const guestEnabled = process.env.NEXT_PUBLIC_GUEST_CART === '1' && !params.has('token') && !reviewNotice;
   const fromGuest = guestEnabled && params.getAll('desde').length === 1 && params.get('desde') === 'invitado';
+  const signup = guestSignupLink(fromGuest, process.env.NEXT_PUBLIC_GUEST_SIGNUP_PHONE);
   const setupPath = fromGuest ? '/auth/set-password?desde=invitado' : '/auth/set-password';
 
   useEffect(() => {
@@ -218,7 +220,13 @@ export default function LoginPage() {
         </div>
 
         {fromGuest && <p className="text-center text-sm text-gray-700">
-          ¿Todavía no tenés cuenta? Pedí el alta por WhatsApp. Conservá esta pestaña abierta para retomar tu carrito.
+          ¿Todavía no tenés cuenta?{' '}
+          {signup ? (
+            <a {...signup} className="block my-2 rounded border border-emerald-700 px-3 py-3 font-semibold text-emerald-800 hover:bg-emerald-50">
+              Pedí el alta por WhatsApp<span className="sr-only"> (se abre aparte)</span>
+            </a>
+          ) : 'Pedí el alta por WhatsApp. '}
+          Conservá esta pestaña abierta para retomar tu carrito.
         </p>}
 
         {error && (

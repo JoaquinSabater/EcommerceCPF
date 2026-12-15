@@ -2,6 +2,43 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/data/mysql';
 import jwt from 'jsonwebtoken';
 import { getRateLimiter, RateLimitConfigs } from '@/lib/rate-limit';
+import { catalogIndex } from '@/lib/catalogIndex';
+import { buscar } from '@/lib/catalogSearch';
+
+// La ampliación solo se aplica a un tipo explícito y un modelo inequívoco.
+// Los textos libres, el SKU exacto y las consultas ambiguas mantienen el recorrido habitual.
+function modeloParaAccesorios(termino: string) {
+  if (process.env.GUEST_SEARCH_V151 !== '1' || termino.length > 96) return null;
+  const texto = termino.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
+  const match = /^(?:fundas?|carcasas?|cases?|(?:protectores|protector|vidrios?) (?:de |para )?(?:camaras?|lentes?|pantallas?)) (?:para )?(?:samsung |galaxy |motorola |moto )?([agsmjteckf])[ -]?(\d{1,3}[a-z]?)$/.exec(texto);
+  return match ? [match[1], match[2]].map(s => s.toUpperCase()) : null;
+}
+
+type Fila = {
+  codigo_interno: string;
+  item: string;
+  marca_nombre: string;
+  modelo: string;
+  categoria_busqueda: string | null;
+  de_a_10: number;
+  stock_real: number;
+};
+
+function seleccionarAccesorios(filas: Fila[], q: string) {
+  const rules = catalogIndex();
+  const candidatos = filas.filter(r => r.categoria_busqueda &&
+    r.codigo_interno && r.item && r.modelo && r.marca_nombre &&
+    Number(r.stock_real) >= (Number(r.de_a_10) === 1 ? 10 : 1))
+    .map(r => rules.apply({
+      sku: r.codigo_interno, title: r.item, brand: r.marca_nombre, model: r.modelo,
+      category: r.categoria_busqueda!, description: [r.item, r.marca_nombre, r.modelo].join(' '),
+      fila: r
+    }));
+  const aptas = new Set(buscar(candidatos, {q}).productos.map(p => p.fila));
+  // No cambiar prioridad ni exponer el campo auxiliar en la respuesta de la tienda.
+  return filas.filter(r => r.categoria_busqueda === null || aptas.has(r))
+    .map(({categoria_busqueda: _categoria, ...fila}) => fila);
+}
 
 const JWT_SECRET = process.env.JWT_SECRET || 'tu-secret-key';
 
@@ -101,7 +138,17 @@ export async function GET(request: NextRequest) {
       );
     });
 
-    const whereClause = condiciones.join(' AND ');
+    const modelo = modeloParaAccesorios(termino);
+    let whereClause = condiciones.join(' AND ');
+    const alcance = 'COALESCE(s.categoria_principal_id, 0) = 1 AND COALESCE(d.contenido_especial, 0) = 0 AND COALESCE(a.es_pesificado, 1) = 0';
+    if (modelo) {
+      // Mantener el filtro literal en otros rubros, artículos especiales y pesificados.
+      // Reducir por modelo antes del cálculo de existencias. Nunca cargar el catálogo entero.
+      whereClause = `((${whereClause}) AND NOT (${alcance}))
+        OR ((${alcance}) AND UPPER(a.modelo) IN (?, ?, ?)
+            AND a.ubicacion <> 'SIN STOCK' AND a.precio_venta > 0)`;
+      parametros.push(modelo.join(''), modelo.join('-'), modelo.join(' '));
+    }
 
     const filtroContenidoEspecial = tieneContenidoEspecial 
       ? '' // Si tiene acceso, mostrar todos los items
@@ -126,8 +173,10 @@ export async function GET(request: NextRequest) {
         a.item_id,
         a.marca_id,
         i.disponible
+        ${modelo ? `, CASE WHEN ${alcance} THEN COALESCE(s.nombre, '') ELSE NULL END AS categoria_busqueda` : ''}
       FROM articulos a
       INNER JOIN items i ON a.item_id = i.id
+      ${modelo ? 'LEFT JOIN subcategorias s ON s.id = i.subcategoria_id' : ''}
       INNER JOIN marcas m ON a.marca_id = m.id
       LEFT JOIN item_detalle d ON a.item_id = d.item_id
       WHERE i.disponible = 1
@@ -166,7 +215,8 @@ export async function GET(request: NextRequest) {
     console.log(`🔍 Ejecutando consulta con ${parametros.length} parámetros`);
     console.log(`🔒 Filtro contenido especial aplicado: ${!tieneContenidoEspecial ? 'SÍ' : 'NO'}`);
 
-    const [rows]: any = await db.query(sqlFinal, parametros);
+    const [encontrados]: any = await db.query(sqlFinal, parametros);
+    const rows = modelo ? seleccionarAccesorios(encontrados, termino) : encontrados;
 
     console.log(`✅ Resultados encontrados: ${rows.length}`);
     

@@ -8,8 +8,12 @@ if (fs.readdirSync(source).some(f=>f.startsWith('.env'))) throw Error('Usar un c
 process.umask(0o077);
 const tmp=fs.mkdtempSync(path.join(__dirname,'prueba-'));
 const app=path.join(tmp,'tienda');
+if(process.argv.includes('--galeria')&&!process.argv.includes('--fichas'))throw Error('La galería requiere --fichas');
+if(process.argv.includes('--fichas')&&!process.argv.includes('--busqueda'))throw Error('Las fichas requieren --busqueda');
 const env={PATH:process.env.PATH,HOME:tmp,TMPDIR:tmp,LANG:'C',TZ:'UTC',NODE_ENV:'production',NEXT_TELEMETRY_DISABLED:'1',CI:'true',
-  NEXT_PUBLIC_CART_PILOT:'0',NEXT_PUBLIC_GUEST_CART:'1',GUEST_CART_ENABLED:'1',GUEST_SHOW_PRICES:'1',
+  GUEST_ERP_SHEETS:process.argv.includes('--fichas')?'1':'0',
+  GUEST_GALLERY_V153:process.argv.includes('--galeria')?'1':'0',
+  GUEST_SEARCH_V151:process.argv.includes('--busqueda')?'1':'0',NEXT_PUBLIC_CART_PILOT:'0',NEXT_PUBLIC_GUEST_CART:'1',GUEST_CART_ENABLED:'1',GUEST_SHOW_PRICES:'1',
   GUEST_LIST_FILE_ID:'lista-sintetica',GUEST_CART_CHECKOUT:'1',GUEST_FIRST_MIN_CENTS:'20000',GUEST_REPEAT_MIN_CENTS:'0'};
 // Aislar dos rutas ajenas al piloto. No copiar constantes de acceso de la tienda base.
 const omit=new Set(['src/app/api/prospectos/validate-token/route.ts','src/app/api/stock-ambulante/exportar/route.ts']);

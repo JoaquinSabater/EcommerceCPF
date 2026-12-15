@@ -11,6 +11,9 @@ export type GuestProduct = {
   category: string;
   step: 1 | 10;
   image: string | null;
+  // Solo en la vista de detalle del piloto. La identidad del pedido no usa este texto.
+  commercial?: string;
+  images?: string[];
   cents?: number;
 };
 
@@ -48,7 +51,7 @@ export function guestIdentity(item: unknown, marca: unknown, modelo: unknown, su
   return {title, brand, model, description: [title, brand, model].join(' ')};
 }
 
-function project(row: RowDataPacket, showPrices: boolean): GuestProduct | null {
+export function project(row: RowDataPacket, showPrices: boolean): GuestProduct | null {
   const identity = guestIdentity(row.title, row.brand, row.model, row.category);
   const category = label(row.category);
   const step = Number(row.step);
@@ -64,15 +67,8 @@ function project(row: RowDataPacket, showPrices: boolean): GuestProduct | null {
   return product;
 }
 
-// La disponibilidad es orientativa. El checkout autenticado debe volver a validar
-// el pedido completo, las cantidades y los precios que correspondan a la cuenta.
-export async function getGuestCatalog(
-  db: Pick<Pool, 'execute'>, after: string | undefined, showPrices: boolean,
-): Promise<{ products: GuestProduct[]; next: string | null }> {
-  if (after !== undefined && !isGuestSku(after)) throw new TypeError('Cursor inválido');
-  const list=await activeList(db);
-  const [rows] = await db.execute<RowDataPacket[]>(
-    `SELECT a.codigo_interno AS sku, i.nombre AS title, m.nombre AS brand,
+// Filtros y campos compartidos con la búsqueda paginada. La disponibilidad se valida aparte.
+export const guestRows = `SELECT a.codigo_interno AS sku, i.nombre AS title, m.nombre AS brand,
             a.modelo AS model, s.nombre AS category, CASE WHEN i.de_a_10 = 1 THEN 10 ELSE 1 END AS step,
             i.id AS item_id, pic.foto_portada AS cover, pic.foto1_url AS photo,
             ROUND(a.precio_venta * 100) AS unit_cents
@@ -90,7 +86,17 @@ export async function getGuestCatalog(
         AND a.precio_venta = ROUND(a.precio_venta, 2)
         AND COALESCE(i.de_a_10, 0) IN (0, 1)
         AND COALESCE(pic.contenido_especial, 0) = 0
-        AND (SELECT COUNT(*) FROM item_detalle d WHERE d.item_id = i.id) <= 1
+        AND (SELECT COUNT(*) FROM item_detalle d WHERE d.item_id = i.id) <= 1`;
+
+// La disponibilidad es orientativa. El checkout autenticado debe volver a validar
+// el pedido completo, las cantidades y los precios que correspondan a la cuenta.
+export async function getGuestCatalog(
+  db: Pick<Pool, 'execute'>, after: string | undefined, showPrices: boolean,
+): Promise<{ products: GuestProduct[]; next: string | null }> {
+  if (after !== undefined && !isGuestSku(after)) throw new TypeError('Cursor inválido');
+  const list=await activeList(db);
+  const [rows] = await db.execute<RowDataPacket[]>(
+    `${guestRows}
         AND (calcular_stock_fisico(a.codigo_interno) - calcular_stock_comprometido(a.codigo_interno))
             >= CASE WHEN i.de_a_10 = 1 THEN 10 ELSE 1 END
       ORDER BY a.codigo_interno ASC LIMIT ${PAGE_SIZE + 1}`,

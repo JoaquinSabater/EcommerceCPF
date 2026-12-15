@@ -158,13 +158,17 @@ export default function ModelosSelector({ subcategoriaId, itemId, sugerenciaActu
     );
   }
 
+  // Una misma etiqueta puede corresponder a dos variantes con precios y stock distintos.
+  const codigosElegidos = new Set(seleccionados.map(s => s.articulo.codigo_interno));
   const modelosDisponibles = modelos.filter(
-    (m) => !seleccionados.some((s) => s.articulo.modelo === m.modelo) && Number(m.stock_real || 0) > 0
+    (m) => !codigosElegidos.has(m.codigo_interno) && Number(m.stock_real || 0) > 0
   );
 
+  const termino = searchTerm.trim().toLowerCase();
   const modelosFiltrados = modelosDisponibles.filter(modelo =>
-    modelo.modelo.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (modelo.marca_nombre && modelo.marca_nombre.toLowerCase().includes(searchTerm.toLowerCase()))
+    modelo.codigo_interno?.toLowerCase().includes(termino) ||
+    modelo.modelo.toLowerCase().includes(termino) ||
+    modelo.marca_nombre?.toLowerCase().includes(termino)
   );
 
   const handleAddModelo = () => {
@@ -181,7 +185,9 @@ export default function ModelosSelector({ subcategoriaId, itemId, sugerenciaActu
         showInfo('Cantidad ajustada', `Solo se pueden agregar ${cantidadFinal} unidades de ${modeloActual.modelo}.`);
       }
       
-      setSeleccionados([...seleccionados, { articulo: modeloActual, cantidad: cantidadFinal }]);
+      setSeleccionados(prev => prev.some(s => s.articulo.codigo_interno === modeloActual.codigo_interno)
+        ? prev
+        : [...prev, { articulo: modeloActual, cantidad: cantidadFinal }]);
       setModeloActual(null);
       setCantidadActual(1);
       setSearchTerm("");
@@ -211,8 +217,8 @@ export default function ModelosSelector({ subcategoriaId, itemId, sugerenciaActu
     }
   };
 
-  const handleRemoveSeleccionado = (modelo: string) => {
-    setSeleccionados(seleccionados.filter((s) => s.articulo.modelo !== modelo));
+  const handleRemoveSeleccionado = (codigo: string) => {
+    setSeleccionados(prev => prev.filter(s => s.articulo.codigo_interno !== codigo));
   };
 
   const handleAddToCart = () => {
@@ -262,7 +268,14 @@ export default function ModelosSelector({ subcategoriaId, itemId, sugerenciaActu
   };
 
   const handleRecomendadoSelect = (modeloNombre: string) => {
-    const modeloEncontrado = modelos.find(m => m.modelo === modeloNombre);
+    const candidatos = modelosDisponibles.filter(m => m.modelo === modeloNombre);
+    if (candidatos.length > 1) {
+      setModeloActual(null);
+      setSearchTerm(modeloNombre);
+      setIsSearchFocused(true);
+      return;
+    }
+    const [modeloEncontrado] = candidatos;
     if (modeloEncontrado) {
       const stockDisponible = getStockDisponible(modeloEncontrado, seleccionados);
       if (stockDisponible > 0) {

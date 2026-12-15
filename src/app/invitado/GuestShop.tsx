@@ -1,7 +1,9 @@
 'use client';
 import {useState,useMemo,useEffect,useRef} from 'react';
-import {Check,ChevronRight,LockKeyhole,Minus,Package,Plus,Search,ShoppingBag,Trash2,X} from 'lucide-react';
+import {Check,ChevronRight,Expand,LockKeyhole,Minus,Package,Plus,Search,ShoppingBag,Trash2,X} from 'lucide-react';
 import type {GuestProduct} from '@/lib/guestCatalog';
+import GuestGallery from './GuestGallery';
+import {useGuestResults} from './useGuestResults';
 import styles from './guest.module.css';
 
 type Line={sku:string;cantidad:number};
@@ -58,18 +60,22 @@ const errors:Record<string,string>={
   INVALID:'Revisá los artículos y las cantidades. No pudimos validar el carrito.',
   OFF:'La confirmación no está disponible en este momento. Conservamos tu selección.'
 };
-export default function GuestShop({demo}:{demo?:GuestProduct[]}){
+export default function GuestShop({demo,smart=false}:{demo?:GuestProduct[];smart?:boolean}){
   const key=demo?'cpf.demo.v1':'cpf.invitado.v1';
-  const [catalog,products]=useState<GuestProduct[]>([]);
-  const [load,status]=useState<'loading'|'loaded'|'failed'>('loading');
+  const [legacy,products]=useState<GuestProduct[]>([]);
+  const [legacyLoad,status]=useState<'loading'|'loaded'|'failed'>('loading');
   const [retry,reload]=useState(0);
   const [recheck,setRecheck]=useState(false);
   const [,version]=useState(0);
   const [filter,search]=useState('');
   const [subcategory,choose]=useState('');
+  const [kind,setKind]=useState('');
+  const [undo,setUndo]=useState<Line[]|null>(null);
   const [page,limit]=useState(24);
   const [cart,store]=useState<Cart|null>(null);
   const [drawer,open]=useState(false);
+  const [detail,inspect]=useState<{sku:string;opener:HTMLButtonElement}|null>(null);
+  const [detailError,warnDetail]=useState('');
   const [notice,say]=useState('');
   const [busy,wait]=useState(false);
   const [logged,login]=useState(false);
@@ -95,7 +101,12 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
     window.addEventListener('pageshow',returned);
     return ()=>window.removeEventListener('pageshow',returned);
   },[key]);
+  const advanced=smart&&!demo;
+  const result=useGuestResults(advanced,cart,filter,subcategory,kind,retry);
+  const load=advanced?result.load:legacyLoad;
+  const catalog=advanced?result.all:legacy;
   useEffect(()=>{
+    if(advanced)return;
     const ctrl=new AbortController();
     async function fetchAll() {
       status('loading');products([]);
@@ -118,21 +129,29 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
     }
     fetchAll().catch(()=>{if(!ctrl.signal.aborted) status('failed')});
     return ()=>ctrl.abort();
-  },[demo,retry]);
+  },[demo,retry,advanced]);
   const byCode=useMemo(()=>new Map(catalog.map(p=>[p.sku,p])),[catalog]);
+  const item=detail&&byCode.get(detail.sku);
   // category es la subcategoría del ERP. Las secciones de inicio son independientes.
-  const groups=useMemo(()=>[...new Set(catalog.map(p=>p.category))],[catalog]);
-  const filtered=useMemo(()=>{
+  const legacyGroups=useMemo(()=>[...new Set(catalog.map(p=>p.category))],[catalog]);
+  const legacyFiltered=useMemo(()=>{
+    if(advanced)return [];
     const tokens=fold(filter.trim()).split(/\s+/);
     return catalog.filter(p=>{
       if(subcategory && p.category!==subcategory) return false;
       const text=fold([p.description,p.sku,p.category].join(' '));
       return tokens.every(t=>text.includes(t));
     });
-  },[catalog,subcategory,filter]);
+  },[catalog,subcategory,filter,advanced]);
+  const groups=advanced?result.groups:legacyGroups;
+  const filtered=advanced?result.rows:legacyFiltered;
+  const resetFilters=()=>{choose('');search('');setKind('');limit(24)};
   const lines=cart?.items??[];
+  const chosen=item?lines.find(l=>l.sku===item.sku)?.cantidad:undefined;
   const units=lines.reduce((sum,line)=>sum+line.cantidad,0);
   const missing=lines.some(l=>!byCode.has(l.sku));
+  const wrongPack=advanced&&lines.some(l=>l.cantidad%(byCode.get(l.sku)?.step??1)!==0);
+  const cannotReview=missing||wrongPack;
   const priced=lines.every(l=>byCode.get(l.sku)?.cents!==undefined);
   const amount=lines.reduce((sum,l)=>sum+l.cantidad*(byCode.get(l.sku)?.cents??0),0);
   function save(next:Cart) {
@@ -145,26 +164,32 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
   }
   function change(sku:string,cantidad:number) {
     if(locked.current||uncertain||recheck||!cart||review) return;
+    function invalid(message:string){
+      if(detail)warnDetail(message);
+      else{say(message);open(true)}
+    }
     const step=byCode.get(sku)?.step??1;
     if(!Number.isInteger(cantidad)||cantidad<0||cantidad>9999||cantidad%step!==0){
-      say('Usá números enteros en múltiplos de '+step+' hasta 9999 unidades.');open(true);return;
+      invalid('Usá números enteros en múltiplos de '+step+' hasta 9999 unidades.');return;
     }
+    if(detail)warnDetail('');
     if (lines.find(l=>l.sku===sku)?.cantidad===cantidad) { say(''); return; }
     let items=lines.filter(l=>l.sku!==sku);
     if(cantidad) items=items.length===lines.length?[...items,{sku,cantidad}]:lines.map(l=>l.sku===sku?{sku,cantidad}:l);
-    if(items.length>250){say('El carrito admite hasta 250 artículos distintos.');open(true);return}
+    if(items.length>250){invalid('El carrito admite hasta 250 artículos distintos.');return}
+    if(advanced)setUndo(lines);
     say('');done(null);save({...fresh(),items});
   }
   async function submit(action:'revisar'|'confirmar',simLogin=false) {
     // Al recuperar un envío, la revisión autenticada puede llegar antes del catálogo.
     // La confirmación siempre exige esa revisión y revalida todas las líneas en servidor.
-    if(!cart||!units||locked.current||(action==='revisar'&&!recheck&&missing))return;
+    if(!cart||!units||locked.current||(action==='revisar'&&!recheck&&cannotReview))return;
     if(cart.until<=Date.now()&&!uncertain&&!recheck){
-      preview(null);save(fresh());say('La selección de esta pestaña venció a las 24 horas.');return;
+      setUndo(null);preview(null);save(fresh());say('La selección de esta pestaña venció a las 24 horas.');return;
     }
     const confirm=action==='confirmar';
     if(confirm && (!review || !review.canConfirm || review.totalCents<review.minimumCents))return;
-    locked.current=true;wait(true);say('');open(true);
+    locked.current=true;setUndo(null);wait(true);say('');open(true);
     try{
       if(demo){
         if(!logged&&!simLogin){login(true);return}
@@ -223,8 +248,8 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
   useEffect(()=>{
     if(!cart||!startReview.current||(missing&&!recheck&&load==='loading'))return;
     startReview.current=false;open(true);
-    if(!missing||recheck)void submit('revisar');
-  },[cart,load,missing,recheck]);
+    if(!cannotReview||recheck)void submit('revisar');
+  },[cart,load,missing,cannotReview,recheck]);
   useEffect(()=>{
     if(!drawer)return;
     const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')open(false)};
@@ -232,11 +257,16 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
     return ()=>window.removeEventListener('keydown',onKey);
   },[drawer]);
   function stepper(p:GuestProduct,qty:number){
+    if(advanced&&qty%p.step!==0){
+      const next=Math.min(Math.ceil(qty/p.step),Math.floor(9999/p.step))*p.step;
+      return <><small role="alert">Tenés {qty}. Ahora se vende de a {p.step}.</small>
+        <button className="link" onClick={()=>change(p.sku,next)}>Cambiar a {next} unidades</button></>;
+    }
     return <Quantity step={p.step} qty={qty} label={p.description+' · '+p.sku} set={n=>change(p.sku,n)}/>;
   }
   useEffect(()=>{
     if(!cart?.items.length || recheck || uncertain || busy) return;
-    const expire=()=>{preview(null);save(fresh());say('El carrito venció después de 24 horas en esta pestaña.')};
+    const expire=()=>{setUndo(null);preview(null);save(fresh());say('El carrito venció después de 24 horas en esta pestaña.')};
     const timeout=window.setTimeout(expire,Math.max(0,cart.until-Date.now()));
     return ()=>window.clearTimeout(timeout);
   },[cart,uncertain,recheck,busy]);
@@ -246,10 +276,11 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
     viewport.addEventListener('change',refresh);
     return ()=>viewport.removeEventListener('change',refresh);
   },[]);
-  const frozen=busy||!!review||uncertain||recheck;
-  const priceSummary=review?money(review.totalCents):priced?money(amount):'Al ingresar';
+  const refreshing=advanced&&load==='loading';
+  const frozen=busy||!!review||uncertain||recheck||refreshing;
+  const priceSummary=review?money(review.totalCents):advanced&&cannotReview?'A verificar':priced?money(amount):'Al ingresar';
   const count=units.toLocaleString('es-AR')+(units===1?' unidad':' unidades');
-  return <main className={styles.shop}>
+  return <main className={styles.shop} data-paged={advanced?'yes':'no'}>
     {demo&&<div className="demo">Demostración · Datos de prueba · Sin conexión a la tienda</div>}
     <header><div className="wrap top">
       <div className="brand"><img alt="" src="/logo_orange_on_transparent.png"/><strong>cellphonefree</strong></div>
@@ -261,15 +292,27 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
         <h1>Armá tu pedido</h1>
         <p>Primera compra desde USD 200 en mercadería. Solo necesitás una cuenta habilitada para confirmar.</p>
         <label className="search"><Search size={21}/><input type="search" placeholder="Buscar por producto, marca, modelo o código" aria-label="Buscar artículos"
-          value={filter} onChange={e=>{search(e.target.value);limit(24)}}/></label>
-        <div className="filters" role="group" aria-label="Filtrar por subcategoría">{['',...groups].map(g=><button key={g} aria-pressed={subcategory===g} onClick={()=>{choose(g);limit(24)}}>{g||'Todos'}</button>)}</div>
-        <div className="found">{filtered.length} {filtered.length===1?'producto':'productos'}{load==='loading'?' · Cargando…':''}</div>
+          maxLength={120} value={filter} onChange={e=>{search(e.target.value);setKind('');limit(24)}}/></label>
+        <div className="filters" role="group" aria-label="Filtrar por subcategoría">{['',...groups].map(g=><button key={g} aria-pressed={subcategory===g} onClick={()=>{choose(g);setKind('');limit(24)}}>{g||'Todos'}</button>)}</div>
+        {advanced&&result.options.length>0&&<div className="clarify">
+          <strong>¿Qué querés proteger?</strong>
+          <div className="filters">{result.options.map(k=><button key={k} onClick={()=>setKind(k)}>{k==='camara'?'Cámara':k==='pantalla'?'Pantalla':'Funda'}</button>)}</div>
+        </div>}
+        {advanced&&kind&&<button className="link" onClick={()=>setKind('')}>{kind==='camara'?'Cámara':kind==='pantalla'?'Pantalla':'Funda'} · Cambiar tipo</button>}
+        {advanced&&result.updated&&<p role="status">El catálogo se actualizó. Conservamos tu selección y volvimos al inicio.</p>}
+        <div className="found" aria-live="polite">{advanced&&result.more?'Mostrando ':''}{filtered.length} {filtered.length===1?'producto':'productos'}{load==='loading'?' · Cargando…':''}</div>
         {load==='failed'&&<p role="alert">No pudimos completar el catálogo. <button className="link" onClick={()=>reload(n=>n+1)}>Reintentar</button></p>}
-        {load==='loaded'&&!filtered.length&&<p>No encontramos artículos. <button className="link" onClick={()=>{choose('');search('')}}>Ver todos</button></p>}
-        <div className="gridCards">{filtered.slice(0,page).map(p=>{
+        {load==='loaded'&&!filtered.length&&(!advanced||!result.options.length)&&<p>No encontramos artículos. <button className="link" onClick={resetFilters}>Ver todos</button></p>}
+        <div className="gridCards">{filtered.slice(0,advanced?filtered.length:page).map(p=>{
           const n=lines.find(l=>l.sku===p.sku)?.cantidad;
           return <article key={p.sku} className={n?'selected':''}>
-            <div className="photo"><Photo product={p}/>{n&&<span><Check size={15}/> {n}</span>}</div>
+            <div className="photo">
+              <Photo product={p}/>{n&&<span><Check size={15}/> {n}</span>}
+              {p.images&&<button className="inspect" aria-label={'Ver detalle '+p.sku} aria-haspopup="dialog"
+                disabled={refreshing} onClick={e=>{warnDetail('');inspect({sku:p.sku,opener:e.currentTarget})}}>
+                <Expand size={17}/>
+              </button>}
+            </div>
             <div className="data">
               <h3>{p.description}</h3>
               <div className="sku">{p.sku} · {p.step===10?'De a 10':'Por unidad'}</div>
@@ -278,13 +321,15 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
             </div>
           </article>
         })}</div>
-        {filtered.length>page&&<button className="more" onClick={()=>limit(page+24)}>Ver más productos</button>}
+        {advanced&&result.more&&load==='loaded'&&<button className="more" onClick={result.next}>Ver más productos</button>}
+        {!advanced&&filtered.length>page&&<button className="more" onClick={()=>limit(page+24)}>Ver más productos</button>}
       </section>
       {drawer&&<button className="shade" aria-label="Cerrar panel" onClick={()=>open(false)}/>}
       <aside ref={container} className={drawer?'shown':''} aria-label="Mi pedido">
         <div className="panelTitle"><ShoppingBag size={22}/><h2>{review?'Revisá tu pedido':'Tu carrito'}</h2>
           <button aria-label="Cerrar carrito" className="close" onClick={()=>open(false)}><X size={21}/></button></div>
         {!local&&<p role="alert">Tu navegador no permite guardar la selección. Habilitá el almacenamiento antes de salir.</p>}
+        {advanced&&undo&&!frozen&&<button className="link" onClick={()=>{if(locked.current)return;save({...fresh(),items:undo});setUndo(null);say('');reload(n=>n+1)}}>Deshacer último cambio</button>}
         {notice&&<div className="notice" role="alert">{notice}</div>}
         {(uncertain||recheck)&&!demo&&<a className="link" href="/admin/pedidos">Consultar Mis pedidos</a>}
         {order?<div className="empty" role="status"><Check size={33}/><h3>{demo?'Prueba completada':'Pedido recibido · Nº '+order}</h3>
@@ -293,12 +338,12 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
         !units?<div className="empty"><ShoppingBag size={35}/><h3>Tu carrito está vacío</h3><p>Agregá un artículo para empezar.</p></div>:
         <>
           <div className="summary" aria-live="polite">{lines.length} {lines.length===1?'artículo':'artículos'} · {count}</div>
-          <div className="rows">{lines.map(l=>{
+          <div className="rows" tabIndex={advanced?0:undefined} aria-label="Artículos elegidos">{lines.map(l=>{
             const p=byCode.get(l.sku), q=review?.lines.find(row=>row.sku===l.sku);
             return <div className="row" key={l.sku}><div className="thumb"><Photo product={q&&q.description!==p?.description?undefined:p}/></div>
               <div className="desc"><b>{q?.description??p?.description??l.sku}</b>{(q||p)&&<small>{l.sku}</small>}
                 {q?<small>{q.cantidad} × {money(q.cents)}</small>:p?<>{p.cents!==undefined&&<small>{money(p.cents)} c/u</small>}<fieldset disabled={frozen}>{stepper(p,l.cantidad)}</fieldset></>:<small>{load==='loading'?'Cargando…':'No disponible'}</small>}</div>
-              <div className="lineTotal">{q?money(q.subtotal):p?.cents!==undefined?money(l.cantidad*p.cents):''}
+              <div className="lineTotal">{q?money(q.subtotal):p?.cents!==undefined&&l.cantidad%p.step===0?money(l.cantidad*p.cents):''}
                 {!review&&<button aria-label={'Quitar '+l.sku} disabled={frozen} onClick={()=>change(l.sku,0)}><Trash2 size={17}/></button>}</div>
             </div>;
           })}</div>
@@ -314,13 +359,21 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
               <button className="action" onClick={()=>submit('revisar',true)}>Simular ingreso habilitado</button>
               <button className="edit" onClick={()=>{login(false);open(false)}}>Seguir eligiendo</button></>:
             <><p>Precios con IVA incluido. Envío aparte. Agregar productos no reserva stock.</p>
-              <button className="action" disabled={busy||uncertain||missing} onClick={()=>submit('revisar')}>
+              <button className="action" disabled={busy||uncertain||cannotReview||refreshing} onClick={()=>submit('revisar')}>
                 {busy?'Revisando…':'Revisar para confirmar'}<ChevronRight size={19}/></button>
               <div className="privacy"><LockKeyhole size={14}/>Guardado en esta pestaña hasta 24 h.</div>
-              <button className="edit" disabled={busy||uncertain} onClick={()=>{save(fresh());say('');login(false)}}>Vaciar carrito</button></>}
+              <button className="edit" disabled={busy||uncertain} onClick={()=>{if(advanced)setUndo(lines);save(fresh());say('');login(false)}}>Vaciar carrito</button></>}
         </>}
       </aside>
     </div>
     {(!!units||!!order)&&!drawer&&<button className="fixedCart" onClick={()=>open(true)}><ShoppingBag size={20}/>{order?'Ver resultado':'Ver carrito · '+count}<b>{order?'':priceSummary}</b></button>}
+    {item&&detail&&<GuestGallery key={item.sku} product={item} opener={detail.opener} close={()=>inspect(null)}
+      price={item.cents===undefined?undefined:money(item.cents)} quantity={chosen} error={detailError}>
+      <fieldset disabled={frozen||!cart}>
+        {chosen?stepper(item,chosen):<button className="action" onClick={()=>change(item.sku,item.step)}>
+          <ShoppingBag size={18}/>Agregar al carrito
+        </button>}
+      </fieldset>
+    </GuestGallery>}
   </main>;
 }

@@ -82,6 +82,8 @@ export function middleware(request: NextRequest) {
         pathname === '/api/invitado/confirmar') {
       if (!guestEnabled) return NextResponse.json({ error: 'No disponible' }, { status: 404, headers: noStore });
       if (pathname === '/api/invitado/productos' && request.method === 'GET') return NextResponse.next();
+      if (pathname === '/api/invitado/productos' && request.method === 'POST' &&
+          process.env.GUEST_SEARCH_V151 === '1' && request.headers.get('content-type') === 'application/json') return NextResponse.next();
       if (pathname !== '/api/invitado/productos' && request.method === 'POST' &&
           (!request.cookies.get('auth_user')?.value || !request.cookies.get('auth_token')?.value)) {
         return NextResponse.json({ code: 'LOGIN' }, { status: 401, headers: noStore });

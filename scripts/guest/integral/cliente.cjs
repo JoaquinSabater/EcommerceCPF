@@ -47,15 +47,22 @@ module.exports=async ({origin,account,password,pool})=>{
     const titles=['Diseño 74 - Silky Samsung A03S','Diseño 74 - Silky Apple iPhone 15'];
     const headings=p.locator('article h3');
     const find=async(term,expected)=>{
-      await search.fill(term);
+      if(process.env.GUEST_SEARCH_V151==='1'){
+        const ready=p.waitForResponse(r=>r.url().endsWith('/api/invitado/productos')&&r.request().method()==='POST'&&r.request().postDataJSON().q===term);
+        await search.fill(term);await ready;
+      }else await search.fill(term);
       await p.getByText(expected.length+(expected.length===1?' producto':' productos'),{exact:true}).waitFor();
       assert.deepEqual(await headings.allTextContents(),expected);
     };
+    if(process.env.GUEST_SEARCH_V151==='1')await find('carcasa A 03S',[titles[0]]);
     await find('samsung a03s diseno 74',[titles[0]]);
     await find(b.toLowerCase(),[titles[1]]);
     await find('iphone Apple silky',[titles[1]]);
     await find('74 Silky',titles);
-    await btn('Fundas').click();
+    if(process.env.GUEST_SEARCH_V151==='1'){
+      const pending=p.waitForResponse(r=>r.url().endsWith('/api/invitado/productos')&&r.request().postDataJSON().familia==='Fundas');
+      await btn('Fundas').click();await pending;await headings.first().waitFor();
+    }else await btn('Fundas').click();
     assert.deepEqual(await headings.allTextContents(),titles);
     for(const name of ['MagSafe','Ofertas','Accesorios']) assert.equal(await btn(name).count(),0);
     await shot('00-catalogo');
@@ -147,8 +154,13 @@ module.exports=async ({origin,account,password,pool})=>{
     await shot('03-recuperacion');
     assert.equal(foreign.length,0);assert.equal(errors.length,0);
     console.log('PASS · Respuesta perdida después de guardar y reintento sin duplicar. Chrome con Next, sesión, catálogo y MySQL reales de laboratorio. Lecturas paginadas',visits);
+    if(process.env.GUEST_SEARCH_V151==='1'){
+      stage='búsqueda con volumen';
+      await require('./busqueda.cjs')({p,pool,origin,btn,shot});
+      assert.equal(await count(),1);assert.equal(foreign.length,0);assert.equal(errors.length,0);
+    }
   }catch(err){
     console.error('Fallo en etapa',stage, 'ruta',new URL(p.url()).pathname,'errores página',errors.length,'lecturas',visits,'código',err.name);
-    throw Error('Ensayo incompleto. Etapa '+stage+' · '+(err.stack||'').split('\n').filter(t=>t.includes('cliente.cjs:')).slice(-2).join(' ').slice(-132));
+    throw Error('Ensayo incompleto. Etapa '+stage+' · '+(err.stack||'').split('\n').filter(t=>/cliente|busqueda|galeria|fichas/.test(t)&&t.includes('.cjs:')).slice(0,4).map(t=>t.split('/').pop()).join(' ').slice(0,186));
   }finally{await ctx.close();await browser.close()}
 };

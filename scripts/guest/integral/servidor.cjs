@@ -62,6 +62,7 @@ async function run(){
       }
       const target=new URL(request.url,origin),url=target.pathname;
       const allowed=['/','/public','/public/carrito','/invitado','/favicon.ico','/logo_orange_on_transparent.png','/cart.svg','/not-image.png','/api/auth/login','/api/invitado/productos','/api/invitado/revisar','/api/invitado/confirmar'];
+      if(process.env.GUEST_SEARCH_V151==='1')allowed.push('/api/search');
       if(target.origin!==origin||(!allowed.includes(url)&&!url.startsWith('/_next/static/')&&url!=='/_next/image')){
         response.writeHead(404);response.end();return;
       }
@@ -74,6 +75,19 @@ async function run(){
   });
   try{
     await seed(pool,password);
+    if(process.env.GUEST_ERP_SHEETS==='1'){
+      // Solo en la base efímera. La tienda se limita a consultar las tablas existentes.
+      await pool.query('CREATE TABLE item_fichas (item_id INT PRIMARY KEY, revision INT NOT NULL, actual JSON, propuesta JSON, FOREIGN KEY (item_id) REFERENCES items(id))');
+      await pool.query('ALTER TABLE item_detalle ADD foto2_url VARCHAR(255), ADD foto3_url VARCHAR(255), ADD foto4_url VARCHAR(255)');
+    }
+    if(process.env.GUEST_SEARCH_V151==='1'){
+      const index=JSON.stringify({schema:1,version:'ensayo-1',status:'approved',rules:[
+        {sku:'QALAB0006',title:'Diseño Azul',model:'A57',brand:'Samsung',category:'Protectores',kind:'camara'}
+      ]});
+      process.env.GUEST_INDEX_FILE=path.join(tmp,'fichas-sinteticas.json');
+      fs.writeFileSync(process.env.GUEST_INDEX_FILE,index,{flag:'wx',mode:0o600});
+      process.env.GUEST_INDEX_SHA256=require('node:crypto').createHash('sha256').update(index).digest('hex');
+    }
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)});
     port=server.address().port;
     origin=process.env.GUEST_CART_ORIGIN='https://127.0.0.1:'+port;
@@ -84,7 +98,7 @@ async function run(){
     assert.equal(process.cwd(),data);
     console.log('PASS · HTTPS local listo. Inicio con verificación de contraseña y cuenta de ensayo.');
     await cliente({origin,account,password,pool});
-    for(const path of ['POST /api/auth/login 200','GET /api/invitado/productos 200','POST /api/invitado/revisar 200','POST /api/invitado/confirmar 200']){
+    for(const path of ['POST /api/auth/login 200',(process.env.GUEST_SEARCH_V151==='1'?'POST':'GET')+' /api/invitado/productos 200','POST /api/invitado/revisar 200','POST /api/invitado/confirmar 200']){
       assert(api[path]>=1,'No se verificó '+path);
     }
     const [rows]=await pool.query('SELECT id,cliente_id FROM pedido_preliminar ORDER BY id');

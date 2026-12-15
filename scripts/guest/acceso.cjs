@@ -167,6 +167,7 @@ const links = modules['./cartReference'] = modules['@/components/cartReference']
 modules['./visitSession'] = modules['@/components/visitSession'] = load('src/components/visitSession.ts');
 const Guard = load('src/components/RouteGuard.tsx').default;
 const Pilot = load('src/components/CartPilotProvider.tsx').default;
+modules['@/lib/guestSignup']=load('src/lib/guestSignup.ts');
 const Login = load('src/app/page.tsx').default;
 const Password = load('src/app/auth/set-password/page.tsx').default;
 const { useAuth } = load('src/hooks/useAuth.ts');
