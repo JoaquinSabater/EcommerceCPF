@@ -19,6 +19,25 @@ function replica({db='cpf_carrito_ensayo',offline=1,eventos='OFF',triggers=0,
 test('Metadatos ARM. Se excluyen bases ajenas, TCP y eventos automáticos',async()=>{
   for(const data of [{db:'otra'},{offline:0},{eventos:'ON'}])await assert.rejects(verificarPrimera(replica(data)));
 });
+test('Metadatos ARM. Modo técnico explícito admite vendedor obligatorio con lectura de Mis Pedidos',async()=>{
+  const obligatorio=['NO','NO','NO','NO'];
+  assert.equal((await verificarPrimera(replica({admite:obligatorio}))).bloqueo,true);
+  for(const admite of [obligatorio,['YES','NO','YES',null]]){
+    const r=await verificarPrimera(replica({admite}),{tecnico:true});
+    assert.equal(r.bloqueo,false);
+    assert.equal(r.modo,'tecnico');
+    assert.match(r.pendiente,/comisiones/);
+  }
+  for(let i=0;i<3;i++){
+    const admite=[...obligatorio];
+    admite[i]=null;
+    assert.equal((await verificarPrimera(replica({admite}),{tecnico:true})).bloqueo,true);
+  }
+  for(const data of [{triggers:1},{prospecto:['YES','NO']},{prospecto:[null,'YES']}]){
+    assert.equal((await verificarPrimera(replica({admite:obligatorio,...data}),{tecnico:true})).bloqueo,true);
+  }
+  await assert.rejects(verificarPrimera(replica(),{tecnico:'1'}));
+});
 test('Metadatos ARM. Alta, preliminar, definitivo y remito con vendedor obligatorio bloquean la prueba',async()=>{
   for(let i=0;i<4;i++){
     const admite=['YES','YES',null,null];

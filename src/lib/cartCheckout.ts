@@ -54,6 +54,7 @@ export async function checkoutDraft(
 
 type ReceiptConnection = Pick<PoolConnection,'execute'>;
 export type DraftReceipt = {
+  readonly armTechnical?:boolean;
   readonly repeated: boolean;
   find: (cx:ReceiptConnection) => Promise<number | null>;
   save: (cx:ReceiptConnection, orderId:number, checked:readonly Line[]) => Promise<void>;

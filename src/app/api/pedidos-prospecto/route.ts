@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { db } from '@/data/mysql';
 
 export async function POST(request: Request) {
+  // En el ensayo sólo el borrador validado puede tomar el pedido del prospecto.
+  if(process.env.GUEST_ARM_TECHNICAL_V157==='1')return NextResponse.json({code:'LEGACY'},{status:409});
   let connection;
   
   try {

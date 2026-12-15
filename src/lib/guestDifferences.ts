@@ -3,6 +3,7 @@
 import type {Pool,RowDataPacket} from 'mysql2/promise';
 import {activeList,guestIdentity,isGuestSku} from './guestCatalog';
 import {createCartReader} from './cartStore';
+import {armSeller} from './armMode';
 
 type DB=Pick<Pool,'execute'>;
 type Line={sku:string;cantidad:number;unitCents:number};
@@ -14,7 +15,7 @@ function fail(code:'INVALID'|'ACCOUNT'|'CHECK'|'CHANGED'):never{
 
 // La alternativa de primera compra es exclusiva del servidor. No se aceptan
 // permisos enviados por el navegador ni se reutilizan datos entre solicitudes.
-type FirstCheck=(db:DB,id:number)=>Promise<{vence:number;vendedor_id:null;recompra_verificada:0}>;
+type FirstCheck=(db:DB,id:number)=>Promise<{vence:number;vendedor_id:number|null;recompra_verificada:0}>;
 async function inspect(db:DB,id:number,skus:string[],first?:FirstCheck){
   if(!Array.isArray(skus)||!skus.length||skus.length>250||new Set(skus).size!==skus.length||
      !skus.every(isGuestSku))fail('INVALID');
@@ -26,9 +27,9 @@ async function inspect(db:DB,id:number,skus:string[],first?:FirstCheck){
   if(!account)fail('ACCOUNT');
   let validUntil:number;
   if(first){
-    if(process.env.GUEST_ARM_V156!=='1'||process.env.GUEST_ARM_WITHOUT_SELLER_V156!=='1')fail('ACCOUNT');
+    const seller=armSeller();
     const verified=await first(db,id);
-    if(verified.vendedor_id!==null||verified.recompra_verificada!==0)fail('ACCOUNT');
+    if(verified.recompra_verificada!==0||verified.vendedor_id!==seller)fail('ACCOUNT');
     validUntil=verified.vence;
   }else{
     const [permissions]=await db.execute<RowDataPacket[]>(

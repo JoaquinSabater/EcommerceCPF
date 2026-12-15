@@ -3,6 +3,19 @@ import { Articulo,categorias,ArticuloPedido,Pedido} from "@/types/types";
 import { RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
 import type { DraftReceipt } from "@/lib/cartCheckout";
+import {requireGuestLab} from '@/lib/guestCatalog';
+import {verifiedArmSeller} from '@/lib/armMode';
+
+// Etiqueta de la operación histórica. El cambio de cartera no modifica el documento.
+function labelDigital(rows:RowDataPacket[]){
+  const id=process.env.GUEST_ARM_SELLER_ID_V157;
+  if(id&&/^[1-9][0-9]*$/.test(id))for(const item of rows){
+    if(String(item.vendedor_id)===id){
+      item.vendedor_nombre='Atención digital';
+      delete item.vendedor_id;
+    }
+  }
+}
 
 export async function getArticulosPorSubcategoria(subcategoriaId: number, maxPrecioUsd?: number): Promise<Articulo[]> {
   let connection;
@@ -196,6 +209,7 @@ export async function getPedidosByCliente(clienteId: number): Promise<Pedido[]> 
     `;
 
     const [rows] = await connection.query<RowDataPacket[]>(sql, [clienteId]);
+    labelDigital(rows);
     return rows as Pedido[];
   } catch (error) {
     console.error('Error en getPedidosByCliente:', error);
@@ -395,7 +409,7 @@ export async function crearPedidoPreliminar(
     // console.log('Items:', itemsCarrito.length);
 
     const [clienteData] = await connection.query(
-      'SELECT vendedor_id FROM clientes WHERE id = ?',
+      'SELECT vendedor_id FROM clientes WHERE id = ? FOR SHARE',
       [clienteId]
     );
 
@@ -404,6 +418,20 @@ export async function crearPedidoPreliminar(
     }
 
     const vendedorId = (clienteData as any[])[0].vendedor_id;
+    // Evitar el alta de otro preliminar desde el carrito común o un enlace viejo.
+    // El permiso lo construye el servidor y nunca proviene del cuerpo de la solicitud.
+    if(receipt?.armTechnical || process.env.GUEST_ARM_TECHNICAL_V157==='1' ||
+       process.env.GUEST_ARM_SELLER_ID_V157!==undefined){
+      await requireGuestLab(connection);
+      const [technical]=await connection.execute<RowDataPacket[]>(
+        'SELECT vendedor_id FROM carrito_invitado_tecnico WHERE id=1 FOR SHARE');
+      const reserved=technical.some(t=>Number(t.vendedor_id)===Number(vendedorId))||
+        String(vendedorId)===process.env.GUEST_ARM_SELLER_ID_V157;
+      if(receipt?.armTechnical){
+        const seller=await verifiedArmSeller(connection);
+        if(seller===null||seller!==vendedorId)throw Object.assign(new Error('ACCOUNT'),{code:'ACCOUNT'});
+      }else if(reserved)throw Object.assign(new Error('ACCOUNT'),{code:'ACCOUNT'});
+    }
 
     const [pedidoResult] = await connection.query(
       `INSERT INTO pedido_preliminar 
@@ -565,6 +593,7 @@ export async function getPedidosPreliminaresByCliente(clienteId: number): Promis
     `;
 
     const [rows] = await connection.query<RowDataPacket[]>(sql, [clienteId]);
+    labelDigital(rows);
     return rows as PedidoPreliminar[];
   } catch (error) {
     console.error('Error en getPedidosPreliminaresByCliente:', error);

@@ -1,9 +1,10 @@
 'use strict';
-// 1.5.6 · Sólo metadatos de una réplica aislada. No consulta registros comerciales.
+// 1.5.7 · Sólo metadatos de una réplica aislada. No consulta registros comerciales.
 const assert=require('node:assert/strict');
 const {local}=require('./instalar.cjs');
 const columns=['clientes','pedido_preliminar','pedidos','remitos'];
-async function verificarPrimera(cx){
+async function verificarPrimera(cx,{tecnico=false}={}){
+  assert.equal(typeof tecnico,'boolean');
   const [[srv]]=await cx.query('SELECT DATABASE() db, @@global.skip_networking offline, @@global.event_scheduler eventos');
   assert(srv.db==='cpf_carrito_ensayo'&&Number(srv.offline)===1&&['OFF','DISABLED'].includes(srv.eventos),
     'Usar la réplica aislada de ensayo, con TCP y eventos desactivados');
@@ -25,7 +26,8 @@ async function verificarPrimera(cx){
   const prospecto_id=Object.fromEntries(['clientes','pedido_preliminar'].map(tabla=>[tabla,estado(tabla,'prospecto')]));
   const motivos=[];
   for(const [tabla,valor] of Object.entries(vendedor_id)){
-    if(valor==='admite NULL'||(['pedidos','remitos'].includes(tabla)&&valor==='columna ausente'))continue;
+    if(valor==='admite NULL'||(tecnico&&valor==='obligatorio'))continue;
+    if(valor==='columna ausente'&&(tabla==='remitos'||(!tecnico&&tabla==='pedidos')))continue;
     motivos.push(tabla+'.vendedor_id — '+valor);
   }
   if(!['admite NULL','obligatorio'].includes(prospecto_id.clientes))
@@ -33,13 +35,18 @@ async function verificarPrimera(cx){
   if(prospecto_id.pedido_preliminar!=='admite NULL')
     motivos.push('pedido_preliminar.prospecto_id — '+prospecto_id.pedido_preliminar+'. El preliminar del cliente requiere NULL.');
   if(Number(triggers.n)!==0)motivos.push('La réplica tiene disparadores.');
-  return {vendedor_id,prospecto_id,disparadores:Number(triggers.n),bloqueo:motivos.length>0,motivos,
-    pendiente:'Verificar reglas de alta, permisos, pedido definitivo, conciliación, despacho y pase en la réplica.'};
+  return {modo:tecnico?'tecnico':'sin_vendedor',vendedor_id,prospecto_id,disparadores:Number(triggers.n),
+    bloqueo:motivos.length>0,motivos,
+    pendiente:'Verificar reglas de alta, permisos, pedido definitivo, conciliación, despacho, pase, comisiones e informes en la réplica.'+
+      (tecnico?' Verificar el ID técnico reservado y su exclusión de cartera y liquidaciones.':'')+
+      (vendedor_id.pedidos==='columna ausente'?' Mis Pedidos consulta pedidos.vendedor_id. Falta validar la lectura.':'')};
 }
 async function main(){
+  const args=process.argv.slice(2);
+  assert(args.length===0||(args.length===1&&args[0]==='--tecnico'));
   const cx=await local();
   try{
-    const info=await verificarPrimera(cx);
+    const info=await verificarPrimera(cx,{tecnico:args.length===1});
     console.log(JSON.stringify(info,null,2));
     if(info.bloqueo)process.exitCode=2;
   }finally{await cx.end()}

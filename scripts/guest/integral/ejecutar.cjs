@@ -6,7 +6,9 @@ const source=path.resolve(__dirname,'../../..');
 if (!process.env.MYSQL_TEST_HOME && !process.argv.includes('--compilar')) throw Error('Falta MYSQL_TEST_HOME');
 if (fs.readdirSync(source).some(f=>f.startsWith('.env'))) throw Error('Usar un clon de ensayo limpio, sin archivos .env');
 const arm156=process.argv.includes('--arm156');
-if(arm156&&!process.argv.includes('--whatsapp'))throw Error('--arm156 requiere --whatsapp');
+const arm157=process.argv.includes('--arm157');
+if(arm156&&arm157)throw Error('Elegí --arm156 o --arm157 por separado');
+if((arm156||arm157)&&!process.argv.includes('--whatsapp'))throw Error('El ensayo ARM requiere --whatsapp');
 process.umask(0o077);
 const tmp=fs.mkdtempSync(path.join(__dirname,'prueba-'));
 const app=path.join(tmp,'tienda');
@@ -15,8 +17,10 @@ if(process.argv.includes('--fichas')&&!process.argv.includes('--busqueda'))throw
 const env={PATH:process.env.PATH,HOME:tmp,TMPDIR:tmp,LANG:'C',TZ:'UTC',NODE_ENV:'production',NEXT_TELEMETRY_DISABLED:'1',CI:'true',
   GUEST_CATALOG_V154:process.argv.includes('--rendimiento')?'1':'0',
   GUEST_WHATSAPP_V155:process.argv.includes('--whatsapp')?'1':'0',
-  GUEST_ARM_V156:arm156?'1':'0',
+  GUEST_ARM_V156:arm156||arm157?'1':'0',
   GUEST_ARM_WITHOUT_SELLER_V156:arm156?'1':'0',
+  GUEST_ARM_TECHNICAL_V157:arm157?'1':'0',
+  ...(arm157?{GUEST_ARM_SELLER_ID_V157:'901'}:{}),
   GUEST_ERP_SHEETS:process.argv.includes('--fichas')?'1':'0',
   GUEST_GALLERY_V153:process.argv.includes('--galeria')?'1':'0',
   GUEST_SEARCH_V151:process.argv.includes('--busqueda')?'1':'0',NEXT_PUBLIC_CART_PILOT:'0',NEXT_PUBLIC_GUEST_CART:'1',GUEST_CART_ENABLED:'1',GUEST_SHOW_PRICES:'1',

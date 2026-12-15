@@ -7,6 +7,8 @@ export async function POST(request: NextRequest) {
   // 🔒 PROTECCIÓN: Solo administradores pueden convertir prospectos a clientes
   const authResult = requireAdmin(request);
   if (authResult instanceof Response) return authResult;
+  // Réplica exclusiva del piloto. Evitar alta con vendedor fijo y conversión adelantada.
+  if(process.env.GUEST_ARM_TECHNICAL_V157==='1')return NextResponse.json({code:'LEGACY'},{status:409});
 
   let connection;
   

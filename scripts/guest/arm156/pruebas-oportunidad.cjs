@@ -36,6 +36,7 @@ module.exports=async(pool,load)=>{
   const rejects=(promise,code)=>assert.rejects(promise,{code});
   await rejects(create(),'OFF');
   process.env.GUEST_ARM_V156='1';
+  process.env.GUEST_ARM_WITHOUT_SELLER_V156='1';
   assert.equal(await status(),null);
   await rejects(create({prospectId:0}),'INVALID');
   await rejects(create({origin:'privado'}),'INVALID');

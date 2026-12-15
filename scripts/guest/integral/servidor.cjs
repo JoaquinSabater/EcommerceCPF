@@ -36,7 +36,9 @@ async function base(){
 }
 const whatsapp=process.env.GUEST_WHATSAPP_V155==='1';
 const arm156=process.env.GUEST_ARM_V156==='1';
+const arm157=process.env.GUEST_ARM_TECHNICAL_V157==='1';
 assert(!arm156||whatsapp);
+assert(!arm157||(arm156&&process.env.GUEST_ARM_SELLER_ID_V157==='901'&&process.env.GUEST_ARM_WITHOUT_SELLER_V156==='0'));
 async function seed(pool,password){
   for(const file of ['scripts/guest/mysql/esquema.sql','scripts/cart-links.sql','scripts/guest-orders.sql']){
     const statements=read(path.join(root,file)).replace(/^\s*--[^\n]*/gm,'').split(';').map(x=>x.trim()).filter(Boolean);
@@ -110,7 +112,7 @@ async function run(){
         assert(arm156);
         const [[prev]]=await pool.execute('SELECT COUNT(*) n FROM clientes WHERE id=41 OR cuit_dni=?',[account]);
         assert.equal(Number(prev.n),0);
-        await pool.execute("INSERT INTO clientes(id,habilitado,razon_social,vendedor_id,cuit_dni,nombre,apellido,email,telefono,prospecto_id) VALUES(41,1,'Comercio de ensayo',NULL,?,'Cliente','Sintético','prueba@local.invalid','',501)",[account]);
+        await pool.execute("INSERT INTO clientes(id,habilitado,razon_social,vendedor_id,cuit_dni,nombre,apellido,email,telefono,prospecto_id) VALUES(41,1,'Comercio de ensayo',?,?,'Cliente','Sintético','prueba@local.invalid','',501)",[arm157?901:null,account]);
         await pool.execute('INSERT INTO clientes_auth(id,cliente_id,password_hash) VALUES(3,41,?)',[await bcrypt.hash(password,8)]);
       };
       await require('../whatsapp/ensayo.cjs').run({origin,account,password,pool,crearCuenta});

@@ -1,7 +1,8 @@
-// 1.5.6 · Conector interno de ensayo. La transacción y el bloqueo del borrador
+// 1.5.7 · Conector interno de ensayo. La transacción y el bloqueo del borrador
 // pertenecen al llamador. Ninguna operación habilita cuentas ni escribe en el ERP.
 import type {Pool,RowDataPacket} from 'mysql2/promise';
 import {requireGuestLab} from './guestCatalog';
+import {verifiedArmSeller} from './armMode';
 import {check,ref32,shape,valid} from './waDraft';
 
 type DB=Pick<Pool,'execute'>;
@@ -100,15 +101,16 @@ async function validate(cx:DB,o:RowDataPacket,id:number,current?:number){
     'SELECT id,prospecto_id,vendedor_id,habilitado FROM clientes WHERE id=? OR prospecto_id=? FOR SHARE',
     [id,prospect]);
   const client=clients[0];
-  check(clients.length===1&&Number(client.id)===id&&client.habilitado===1&&client.vendedor_id===null&&
+  const seller=await verifiedArmSeller(cx);
+  check(clients.length===1&&Number(client.id)===id&&client.habilitado===1&&client.vendedor_id===seller&&
     Number(client.prospecto_id)===prospect,'ACCOUNT',403);
   check(!(await rows(cx,'SELECT id FROM pedidos WHERE cliente_id=? LIMIT 1 FOR SHARE',[id])).length,'ACCOUNT',403);
   const approvals=await rows(cx,
-    'SELECT referencia,vence FROM arm_altas_verificadas WHERE prospecto_id=? AND comercio=? AND titular=? '+
+    'SELECT referencia,vence,vendedor_tecnico_id FROM arm_altas_verificadas WHERE prospecto_id=? AND comercio=? AND titular=? '+
     'AND cliente_id=? AND administracion=1 AND ventas=1 AND identidad=1 FOR SHARE',
     [prospect,o.comercio,o.titular,id]);
   const a=approvals[0];
-  check(approvals.length===1&&ref32(a.referencia)&&valid(Number(a.vence))&&Number(a.vence)>Date.now()&&
+  check(approvals.length===1&&a.vendedor_tecnico_id===seller&&ref32(a.referencia)&&valid(Number(a.vence))&&Number(a.vence)>Date.now()&&
     (o.cliente_id===null||o.alta_ref===a.referencia),'ACCOUNT',403);
   return a.referencia;
 }
@@ -142,10 +144,17 @@ export async function orderOpportunity(cx:DB,series:string,subject:string,accoun
   check(o&&Number(o.cliente_id)===accountId,'ACCOUNT',403);
   check(o.pedido_id===null||Number(o.pedido_id)===orderId,'USED',409);
   await validate(cx,o,accountId,orderId);
+  const seller=await verifiedArmSeller(cx);
   const linked=await rows(cx,
-    'SELECT id FROM pedido_preliminar WHERE id=? AND cliente_id=? AND vendedor_id IS NULL '+
+    'SELECT id,vendedor_id FROM pedido_preliminar WHERE id=? AND cliente_id=? '+
     'AND prospecto_id IS NULL FOR SHARE',[orderId,accountId]);
-  check(linked.length===1,'CHECK',409);
-  if(o.pedido_id===null)await cx.execute('UPDATE arm_oportunidades SET pedido_id=? WHERE serie=?',[orderId,series]);
+  check(linked.length===1&&linked[0].vendedor_id===seller,'CHECK',409);
+  if(o.pedido_id===null){
+    await cx.execute('UPDATE arm_oportunidades SET pedido_id=? WHERE serie=?',[orderId,series]);
+    await cx.execute('INSERT INTO arm_cierres (pedido_id,cliente_id,prospecto_id,vendedor_tecnico_id,captador,canal,origen,origen_ref,alta_ref) '+
+      'VALUES(?,?,?,?,?,?,?,?,?)',[orderId,accountId,o.prospecto_id,seller,CAPTOR,o.canal,o.origen,o.origen_ref,o.alta_ref]);
+  }
+  const recorded=await rows(cx,'SELECT vendedor_tecnico_id,captador FROM arm_cierres WHERE pedido_id=? AND cliente_id=? FOR SHARE',[orderId,accountId]);
+  check(recorded.length===1&&recorded[0].captador===CAPTOR&&recorded[0].vendedor_tecnico_id===seller,'CHECK',409);
   return status(cx,series);
 }

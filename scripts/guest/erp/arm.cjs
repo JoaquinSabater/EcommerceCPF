@@ -1,11 +1,24 @@
 'use strict';
-// 1.5.6 · Importación interna de una decisión previa de alta y primera compra.
+// 1.5.7 · Importación interna de una decisión previa de alta y primera compra.
 // No exponer este módulo al navegador ni usarlo para autorizar desde el chatbot.
 const assert=require('node:assert/strict');
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const fields=['cliente_id','serie','titular','revision','referencia','auth_id','alta_verificada',
-  'condiciones_verificadas','primera_verificada','comprobada','vence'];
+  'condiciones_verificadas','primera_verificada','comprobada','vence','vendedor_id'];
 const reference=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
+
+function vendedor(d){
+  const env=process.env, tecnico=env.GUEST_ARM_TECHNICAL_V157??'0';
+  const sin=env.GUEST_ARM_WITHOUT_SELLER_V156??'0';
+  assert(env.GUEST_ARM_V156==='1');
+  if(tecnico==='0'&&sin==='1'){
+    assert(env.GUEST_ARM_SELLER_ID_V157===undefined&&(!Object.hasOwn(d,'vendedor_id')||d.vendedor_id===null));
+    return null;
+  }
+  assert(tecnico==='1'&&sin==='0'&&Object.hasOwn(d,'vendedor_id')&&positive(d.vendedor_id)&&
+    String(d.vendedor_id)===env.GUEST_ARM_SELLER_ID_V157);
+  return d.vendedor_id;
+}
 
 async function registrarPrimera(cx,d){
   const [[server]]=await cx.query('SELECT DATABASE() db, @@global.skip_networking offline, @@global.event_scheduler eventos');
@@ -25,11 +38,18 @@ async function registrarPrimera(cx,d){
     const [previous]=await cx.execute('SELECT comprobada FROM carrito_invitado_arm_dictamen WHERE cliente_id=? FOR UPDATE',[id]);
     try{
       const now=Date.now();
+      const vendedor_id=vendedor(d);
+      d={...d,vendedor_id};
       assert(Object.keys(d).length===fields.length&&fields.every(f=>Object.hasOwn(d,f)));
       assert(reference(d.serie)&&reference(d.titular)&&positive(d.auth_id));
       assert(typeof d.referencia==='string'&&/^[a-zA-Z0-9_-]{8,64}$/.test(d.referencia));
       assert(d.alta_verificada===1&&d.condiciones_verificadas===1&&d.primera_verificada===1);
       assert(positive(d.comprobada)&&d.comprobada<=now&&positive(d.vence)&&d.vence>now&&d.vence-d.comprobada<=7200000);
+      if(vendedor_id!==null){
+        const [rows]=await cx.execute('SELECT t.id FROM carrito_invitado_tecnico t JOIN vendedores v ON v.id=t.vendedor_id '+
+          'WHERE t.id=1 AND t.activo=1 AND v.excluir_informes=1 AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT(\'ARM – Captación Digital\' USING utf8mb4) AS BINARY) AND t.vendedor_id=? FOR SHARE',[vendedor_id]);
+        assert.equal(rows.length,1);
+      }
       if(previous.length){
         assert(d.comprobada>=Number(previous[0].comprobada));
         await cx.execute('UPDATE carrito_invitado_arm_dictamen SET '+fields.slice(1).map(f=>f+'=?').join(',')+

@@ -1,4 +1,4 @@
--- 1.5.6 · Solo en la réplica efímera. Ninguna escritura sobre tablas del CRM o ERP.
+-- 1.5.7 · Solo en la réplica efímera. Ninguna escritura sobre tablas del CRM o ERP.
 -- La serie identifica el borrador. Ni el teléfono ni el titular identifican un comercio.
 CREATE TABLE arm_oportunidades (
   prospecto_id BIGINT PRIMARY KEY CHECK (prospecto_id>0),
@@ -32,7 +32,31 @@ CREATE TABLE arm_altas_verificadas (
   administracion TINYINT NOT NULL CHECK (administracion IN (0,1)),
   ventas TINYINT NOT NULL CHECK (ventas IN (0,1)),
   identidad TINYINT NOT NULL CHECK (identidad IN (0,1)),
-  revision BIGINT NOT NULL CHECK (revision>0)
+  revision BIGINT NOT NULL CHECK (revision>0),
+  vendedor_tecnico_id BIGINT NULL CHECK (vendedor_tecnico_id IS NULL OR vendedor_tecnico_id>0)
+) ENGINE=InnoDB;
+
+-- La tienda sólo agrega la foto del cierre del carrito en la transacción del acuse.
+-- La titularidad del cliente puede cambiar sin mover esa operación de canal.
+CREATE TABLE arm_cierres (
+  pedido_id BIGINT PRIMARY KEY,
+  cliente_id BIGINT NOT NULL UNIQUE,
+  prospecto_id BIGINT NOT NULL UNIQUE,
+  vendedor_tecnico_id BIGINT NULL CHECK (vendedor_tecnico_id IS NULL OR vendedor_tecnico_id>0),
+  captador ENUM('ARM_CAPTACION_DIGITAL') NOT NULL,
+  canal ENUM('whatsapp') NOT NULL,
+  origen ENUM('web','campana','referido','organico','otro') NOT NULL,
+  origen_ref CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  alta_ref CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+  registro TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  FOREIGN KEY (prospecto_id,cliente_id,pedido_id)
+    REFERENCES arm_oportunidades (prospecto_id,cliente_id,pedido_id)
+) ENGINE=InnoDB;
+
+-- Padrón humano validado por la fuente responsable del pase. Vacío por defecto.
+CREATE TABLE arm_receptores (
+  vendedor_id BIGINT PRIMARY KEY CHECK (vendedor_id>0),
+  habilitado TINYINT NOT NULL CHECK (habilitado IN (0,1))
 ) ENGINE=InnoDB;
 
 -- Historial aportado por los responsables de la réplica, separado de la ruta del chatbot.
@@ -84,6 +108,10 @@ CREATE TABLE arm_pases (
   CHECK (aceptado=0 OR cupo=1)
 ) ENGINE=InnoDB;
 
+-- Modo de referencia sin vendedor. El complemento técnico exige la lectura del ID del definitivo.
+CREATE SQL SECURITY INVOKER VIEW arm_fuente_pedidos AS
+ SELECT id,cliente_id,CAST(NULL AS SIGNED) AS vendedor_id FROM pedidos;
+
 -- Una nueva revisión de pago anula la validez del pase anterior sin borrar la evidencia.
 CREATE SQL SECURITY INVOKER VIEW arm_estado_comercial AS
  SELECT o.serie,o.prospecto_id,o.comercio,o.canal,o.origen,o.origen_ref,o.captador,
@@ -94,22 +122,27 @@ CREATE SQL SECURITY INVOKER VIEW arm_estado_comercial AS
           WHEN o.pedido_id IS NULL THEN 'habilitada'
           WHEN p.revision IS NULL THEN 'pedido_preliminar'
           WHEN p.estado='revertido' THEN 'reversion'
-          WHEN d.id IS NULL OR p.estado<>'conciliado' OR p.primera<>1 OR p.contado<>1
+          WHEN z.pedido_id IS NULL OR d.id IS NULL OR p.estado<>'conciliado' OR p.primera<>1 OR p.contado<>1
                OR p.integro<>1 OR p.mercaderia_centavos_usd<20000 THEN 'pago_en_revision'
           WHEN a.revision IS NULL THEN 'paga'
           WHEN a.cupo=1 AND a.aceptado=1 AND v.id IS NOT NULL AND c.vendedor_id=a.vendedor_id
+               AND z.pedido_id IS NOT NULL AND (z.vendedor_tecnico_id IS NULL
+                 OR (z.vendedor_tecnico_id<>a.vendedor_id AND h.habilitado=1))
                THEN 'cartera'
           ELSE 'pase_pendiente'
         END AS etapa,
         a.vendedor_id AS receptor,a.recepcion_conforme
  FROM arm_oportunidades o
+ LEFT JOIN arm_cierres z ON z.pedido_id=o.pedido_id AND z.cliente_id=o.cliente_id
  LEFT JOIN arm_primeras_compras p ON p.prospecto_id=o.prospecto_id
    AND p.revision=(SELECT MAX(pp.revision) FROM arm_primeras_compras pp WHERE pp.prospecto_id=o.prospecto_id)
- LEFT JOIN pedidos d ON d.id=p.definitivo_id AND d.cliente_id=o.cliente_id
+ LEFT JOIN arm_fuente_pedidos d ON d.id=p.definitivo_id AND d.cliente_id=o.cliente_id
+   AND d.vendedor_id <=> z.vendedor_tecnico_id
  LEFT JOIN arm_pases a ON a.prospecto_id=o.prospecto_id AND a.revision_pago=p.revision
    AND a.revision=(SELECT MAX(aa.revision) FROM arm_pases aa
       WHERE aa.prospecto_id=o.prospecto_id AND aa.revision_pago=p.revision)
  LEFT JOIN vendedores v ON v.id=a.vendedor_id
+ LEFT JOIN arm_receptores h ON h.vendedor_id=a.vendedor_id
  LEFT JOIN clientes c ON c.id=o.cliente_id;
 
 CREATE SQL SECURITY INVOKER VIEW arm_bandeja AS

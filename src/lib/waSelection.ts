@@ -1,4 +1,5 @@
-// 1.5.6 · Puente de ensayo. Sólo acepta una base local sin red y activación explícita.
+// 1.5.7 · Puente de ensayo. Sólo acepta una base local sin red y activación explícita.
+import {armSeller} from './armMode';
 import {createHmac,randomInt} from 'node:crypto';
 import {NextRequest,NextResponse} from 'next/server';
 import type {PoolConnection,RowDataPacket} from 'mysql2/promise';
@@ -24,9 +25,6 @@ function failure(e:unknown){
   return reply({code:'UNAVAILABLE'},503);
 }
 const digitalEnabled=()=>process.env.GUEST_ARM_V156==='1';
-function withoutSeller(){
-  check(digitalEnabled()&&process.env.GUEST_ARM_WITHOUT_SELLER_V156==='1','CHECK',409);
-}
 function firstCheck(arm?:ArmFirst){
   if(!arm)return undefined;
   return (cx:Pick<PoolConnection,'execute'>,id:number)=>requireArmFirst(cx,id,arm);
@@ -44,6 +42,20 @@ async function checkReceiptOwner(cx:PoolConnection,d:Draft,orderId:number){
   check(rows.length===1,'ACCOUNT',403);
   const current=await opportunityStatus(cx,d.serie,d.titular);
   check(current&&current.accountId===s.accountId&&current.orderId===orderId,'CHECK',409);
+  // El pase de cartera no altera el vendedor de la operación. Tras el archivo
+  // del preliminar exigir su vínculo con el definitivo del mismo cliente.
+  const seller=armSeller();
+  const [closures]=await cx.execute<RowDataPacket[]>(`SELECT z.pedido_id FROM arm_cierres z
+    LEFT JOIN pedido_preliminar p ON p.id=z.pedido_id
+    LEFT JOIN arm_pedidos_definitivos f ON f.pedido_id=z.pedido_id AND f.cliente_id=z.cliente_id
+    LEFT JOIN arm_fuente_pedidos d ON d.id=f.definitivo_id AND d.cliente_id=z.cliente_id
+    WHERE z.pedido_id=? AND z.cliente_id=? AND z.prospecto_id=? AND z.captador='ARM_CAPTACION_DIGITAL'
+      AND (z.vendedor_tecnico_id <=> ?)
+      AND (p.id IS NOT NULL OR d.id IS NOT NULL)
+      AND (p.id IS NULL OR (p.cliente_id=z.cliente_id AND (p.vendedor_id <=> z.vendedor_tecnico_id)))
+      AND (f.definitivo_id IS NULL OR (d.id IS NOT NULL AND (d.vendedor_id <=> z.vendedor_tecnico_id))) FOR SHARE`,
+    [orderId,s.accountId,s.arm.prospectId,seller]);
+  check(closures.length===1,'CHECK',409);
 }
 function settings(){
   const env=process.env;
@@ -200,7 +212,7 @@ export async function armSelection(req:NextRequest){
           await checkReceiptOwner(cx,old,orderId);
           return reply({bound:true});
         }
-        withoutSeller();
+        armSeller();
         const grant=await requireArmFirst(cx,accountId,{series,subject});
         check(!s.accountId||s.arm.authId===grant.auth_id,'ACCOUNT',403);
         await bindOpportunity(cx,series,subject,accountId);
@@ -310,7 +322,7 @@ export async function customerSelection(req:NextRequest){
       if(s.accountId&&s.arm){
         if(orderId)await checkReceiptOwner(cx,d,orderId);
         else{
-          withoutSeller();
+          armSeller();
           const {serie:series,titular:subject}=d;
           const accountId=s.accountId;
           arm={series,subject,afterOrder:async (tx,id)=>{await orderOpportunity(tx,series,subject,accountId,id)}};

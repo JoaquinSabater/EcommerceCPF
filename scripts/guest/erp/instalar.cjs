@@ -60,6 +60,8 @@ async function instalar(cx,automatico=false) {
     }
   }
   for(const nombre of ['carrito_invitado_lista_arm','carrito_invitado_habilitacion','carrito_invitado_arm_habilitacion']) await cx.query('SELECT * FROM '+nombre+' LIMIT 0');
+  const [tecnicos]=await cx.query('SELECT id,vendedor_id,activo FROM carrito_invitado_tecnico LIMIT 1');
+  assert.equal(tecnicos.length,0,'La copia nueva debe iniciar sin vendedor técnico');
 }
 async function local(){
   const socketPath=process.env.GUEST_TEST_SOCKET;

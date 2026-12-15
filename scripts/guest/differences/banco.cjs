@@ -19,7 +19,7 @@ function banco(n=20){
     if(name==='@/data/mysql')return {db};
     if(name==='@/data/data')return {crearPedidoPreliminar:()=>{throw Error('No debe guardar pedidos')}};
     if(name==='./auth')return {verifyAuth:()=>({authenticated:true,user:{id:37,authenticatedByPassword:true}}),isAdmin:()=>false};
-    assert(/^\.\/(?:guest[A-Za-z]+|cartStore|resolveCartDraft|catalog(?:Search|Index))$/.test(name));
+    assert(/^\.\/(?:guest[A-Za-z]+|armMode|cartStore|resolveCartDraft|catalog(?:Search|Index))$/.test(name));
     const file=join(__dirname,'../../../src/lib',name+'.ts');
     const out=ts.transpileModule(readFileSync(file,'utf8'),{compilerOptions:{
       target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,

@@ -10,6 +10,9 @@ const products=finalItems.map(({sku,unitCents})=>({sku,unit_cents:unitCents,step
 const ref=()=>randomBytes(16).toString('hex');
 const trace=(...args)=>console.log('PASS ·',...args);
 const arm156=process.env.GUEST_ARM_V156==='1';
+const arm157=process.env.GUEST_ARM_TECHNICAL_V157==='1';
+const tecnico=arm157?901:null;
+assert(!arm157||(arm156&&process.env.GUEST_ARM_SELLER_ID_V157==='901'&&process.env.GUEST_ARM_WITHOUT_SELLER_V156==='0'));
 async function laboratorio(pool){
   const [[db]]=await pool.query('SELECT DATABASE() AS base, @@global.skip_networking AS offline');
   assert.equal(Number(db.offline),1);assert.match(db.base,/^tienda_[a-f0-9]{16}$/);
@@ -17,20 +20,34 @@ async function laboratorio(pool){
 async function seed(pool){
   await laboratorio(pool);
   await pool.query(fs.readFileSync(path.join(__dirname,'ensayo.sql'),'utf8'));
-  if(arm156){
-    // Dos variantes del contrato, sólo sobre la base efímera creada por servidor.cjs.
-    await pool.query('ALTER TABLE clientes MODIFY vendedor_id INT NULL, ADD prospecto_id BIGINT NULL');
-    const ddl=fs.readFileSync(path.join(__dirname,'../arm156/oportunidad.sql'),'utf8');
-    for(const sql of ddl.replace(/^\s*--[^\n]*/gm,'').split(';').map(s=>s.trim()).filter(Boolean)){
-      assert(/^CREATE (?:TABLE|SQL SECURITY INVOKER VIEW) arm_/.test(sql));
-      await pool.query(sql);
-    }
-  }
   await pool.query('INSERT INTO articulos (codigo_interno,modelo,item_id,precio_venta,ubicacion,es_pesificado,stock_actual,code) VALUES ?',
     [products.map(({sku,unit_cents})=>[sku,sku,3,unit_cents/100,'SALA',0,22,sku])]);
   await pool.query('INSERT INTO ensayo_stock VALUES ?',[products.map(({sku})=>[sku,22,2])]);
   await pool.query('INSERT INTO ensayo_admisibles VALUES ?',[products.map(({sku})=>[sku])]);
   await require('../mysql/lista.cjs')(pool,products);
+  if(arm156){
+    // Sólo sobre la base efímera. La variante 1.5.7 mantiene ambos vendedores obligatorios.
+    if(arm157){
+      await pool.query('ALTER TABLE clientes ADD prospecto_id BIGINT NULL');
+      await pool.query('ALTER TABLE pedido_preliminar MODIFY cliente_id INT NULL');
+      await pool.query('ALTER TABLE vendedores ADD nombre VARCHAR(80), ADD excluir_informes TINYINT DEFAULT 0');
+      await pool.query('ALTER TABLE pedidos ADD vendedor_id INT NOT NULL DEFAULT 1');
+      await pool.query("INSERT INTO vendedores(id,nombre,excluir_informes) VALUES(901,'ARM – Captación Digital',1)");
+      const registro=await pool.getConnection();
+      try{assert.equal(await require('../arm157/registro.cjs').registrarTecnico(registro,901),'registrado')}
+      finally{registro.release()}
+      const [[columns]]=await pool.query(`SELECT COUNT(*) n FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('clientes','pedido_preliminar')
+        AND COLUMN_NAME='vendedor_id' AND IS_NULLABLE='NO'`);
+      assert.equal(Number(columns.n),2);
+    }else await pool.query('ALTER TABLE clientes MODIFY vendedor_id INT NULL, ADD prospecto_id BIGINT NULL');
+    const ddl=fs.readFileSync(path.join(__dirname,'../arm156/oportunidad.sql'),'utf8')+
+      (arm157?fs.readFileSync(path.join(__dirname,'../arm157/atribucion.sql'),'utf8'):'');
+    for(const sql of ddl.replace(/^\s*--[^\n]*/gm,'').split(';').map(s=>s.trim()).filter(Boolean)){
+      assert(/^CREATE (?:OR REPLACE )?(?:TABLE|SQL SECURITY INVOKER VIEW) arm_/.test(sql));
+      await pool.query(sql);
+    }
+  }
 }
 async function change(pool,difference){
   const list=structuredClone(products);
@@ -83,18 +100,29 @@ async function verificarAlta({pool,ids,armPost,command,crearCuenta}){
     try{
       const {registrarPrimera}=require('../erp/arm.cjs');
       const result=await registrarPrimera(cx,revocar?{cliente_id:41,revision,revocar}:{serie:series,titular:subject,cliente_id:41,auth_id:3,referencia:ref(),
-        revision,alta_verificada:1,condiciones_verificadas:1,primera_verificada:1,comprobada:Date.now()-1000,vence:Date.now()+3600000});
+        ...(arm157?{vendedor_id:tecnico}:{}),revision,alta_verificada:1,condiciones_verificadas:1,primera_verificada:1,comprobada:Date.now()-1000,vence:Date.now()+3600000});
       assert.equal(result,revocar?'revocada':'verificada');
     }finally{cx.release()}
   };
   await dictamen(1);
-  await retenido(409,'CHECK'); // esquema original de pedido_preliminar con vendedor obligatorio
+  if(arm157){
+    // Identificadores de prueba. El 1 corresponde a un vendedor humano y el 902 no está habilitado.
+    for(const otro of [1,902]){
+      await pool.execute('UPDATE clientes SET vendedor_id=? WHERE id=41',[otro]);
+      await retenido(403,'ACCOUNT');
+      const [[unchanged]]=await pool.query('SELECT vendedor_id FROM clientes WHERE id=41');
+      assert.equal(unchanged.vendedor_id,otro);
+    }
+    await pool.execute('UPDATE clientes SET vendedor_id=? WHERE id=41',[tecnico]);
+    trace('Cliente con vendedor humano o identificador ajeno retenido. Conserva los 20 códigos sin reasignar la cuenta, emitir pedido ni generar acuse.');
+  }else{
+    await retenido(409,'CHECK');
+    trace('Primera compra ARM. El esquema que exige vendedor bloquea la operación. Se conservan los 20 códigos, sin asignación, pedido ni acuse.');
+    // Modelo compatible para 1.5.6 únicamente, sin cambios en ninguna base real.
+    await pool.query('ALTER TABLE pedido_preliminar MODIFY vendedor_id INT NULL, MODIFY cliente_id INT NULL');
+  }
   const [[none]]=await pool.query('SELECT COUNT(*) n FROM pedido_preliminar');
   assert.equal(Number(none.n),0);
-  trace('Primera compra ARM. El esquema que exige vendedor bloquea la operación. Se conservan los 20 códigos, sin asignación, pedido ni acuse.');
-  // El segundo escenario sólo modela un ERP de prueba compatible. No se
-  // distribuye un cambio de esquema para aplicar en una base real.
-  await pool.query('ALTER TABLE pedido_preliminar MODIFY vendedor_id INT NULL, MODIFY cliente_id INT NULL');
   await armPost(command('bind',{accountId:39}),403);
   await dictamen(2,true);
   await retenido(403,'ACCOUNT');
@@ -102,16 +130,17 @@ async function verificarAlta({pool,ids,armPost,command,crearCuenta}){
   await pool.execute('UPDATE arm_altas_verificadas SET ventas=0 WHERE prospecto_id=?',[capture.prospectId]);
   await retenido(403,'ACCOUNT');
   await pool.execute('UPDATE arm_altas_verificadas SET ventas=1 WHERE prospecto_id=?',[capture.prospectId]);
-  const [legacy]=await pool.execute('INSERT INTO pedido_preliminar (cliente_id,vendedor_id,prospecto_id) VALUES(NULL,NULL,?)',[capture.prospectId]);
+  const [legacy]=await pool.execute('INSERT INTO pedido_preliminar (cliente_id,vendedor_id,prospecto_id) VALUES(NULL,?,?)',[tecnico,capture.prospectId]);
   await retenido(409,'LEGACY');
-  const [clean]=await pool.execute('DELETE FROM pedido_preliminar WHERE id=? AND cliente_id IS NULL AND vendedor_id IS NULL AND prospecto_id=?',[legacy.insertId,capture.prospectId]);
+  const [clean]=await pool.execute('DELETE FROM pedido_preliminar WHERE id=? AND cliente_id IS NULL AND vendedor_id <=> ? AND prospecto_id=?',[legacy.insertId,tecnico,capture.prospectId]);
   assert.equal(clean.affectedRows,1);
   trace('Habilitación retenida sin dictamen o sin verificación comercial. Un preliminar anterior pendiente de conciliación impide duplicar el pedido.');
   await armPost(bind);await armPost(bind);
   await comprobarEtapa(armPost,command,'habilitada',41);
   const [queue]=await pool.execute('SELECT etapa,proxima_accion,convertido,vendedor_id FROM arm_bandeja WHERE prospecto_id=?',[capture.prospectId]);
   assert.deepEqual(queue,[{etapa:'habilitada',proxima_accion:'retomar_seleccion',convertido:0,vendedor_id:null}]);
-  trace('Alta sintética posterior a la solicitud y vínculo reintentado con cliente nuevo sin vendedor. Seguimiento activo y sin conversión comercial.');
+  trace(arm157?'Alta con vendedor técnico 901 en esquema obligatorio. Vínculo reintentado sin pase de cartera ni conversión comercial.':
+    'Alta sintética posterior a la solicitud y vínculo reintentado con cliente nuevo sin vendedor. Seguimiento activo y sin conversión comercial.');
 }
 async function run({origin,account,password,pool,crearCuenta}){
   assert.match(origin,/^https:\/\/127\.0\.0\.1:\d+$/);
@@ -371,7 +400,7 @@ async function run({origin,account,password,pool,crearCuenta}){
     assert.equal((await armPost(command('status'))).received,true);
     const [orders]=await pool.query('SELECT id,cliente_id,vendedor_id FROM pedido_preliminar');
     const clienteId=arm156?41:37;
-    assert.deepEqual(orders,[{id:recovered.orderId,cliente_id:clienteId,vendedor_id:arm156?null:1}]);
+    assert.deepEqual(orders,[{id:recovered.orderId,cliente_id:clienteId,vendedor_id:arm156?tecnico:1}]);
     const [ack]=await pool.query('SELECT pedido_id, cliente_id FROM carrito_invitado_acuses');
     assert.deepEqual(ack,[{pedido_id:recovered.orderId,cliente_id:clienteId}]);
     const [detail]=await pool.query('SELECT pedido_preliminar_id,articulo_codigo_interno AS sku,cantidad_solicitada AS cantidad,precio_unitario FROM pedido_preliminar_detalle ORDER BY sku');
@@ -382,10 +411,19 @@ async function run({origin,account,password,pool,crearCuenta}){
     if(arm156){
       await comprobarEtapa(armPost,command,'pedido_preliminar',41,recovered.orderId);
       const [registered]=await pool.query('SELECT id,vendedor_id FROM clientes WHERE prospecto_id=501');
-      assert.deepEqual(registered,[{id:41,vendedor_id:null}]);
+      assert.deepEqual(registered,[{id:41,vendedor_id:tecnico}]);
       const [queue]=await pool.query('SELECT etapa,convertido,cliente_id,pedido_id,vendedor_id FROM arm_bandeja WHERE prospecto_id=501');
       assert.deepEqual(queue,[{etapa:'pedido_preliminar',convertido:0,cliente_id:41,pedido_id:recovered.orderId,vendedor_id:null}]);
-      trace('Respuesta perdida y reintentos desde dos dispositivos. Un cliente nuevo sin vendedor, un preliminar y un acuse, 20/20 líneas, 83 unidades, USD 205,00. Sin pago ni conversión comercial.');
+      if(arm157){
+        const [cierres]=await pool.query('SELECT pedido_id,cliente_id,vendedor_tecnico_id,captador FROM arm_cierres');
+        assert.deepEqual(cierres,[{pedido_id:recovered.orderId,cliente_id:41,vendedor_tecnico_id:901,captador:'ARM_CAPTACION_DIGITAL'}]);
+        await pool.execute('UPDATE pedido_preliminar SET vendedor_id=1 WHERE id=?',[recovered.orderId]);
+        assert.equal((await post(desktop,{action:'open',ref:key},409)).code,'CHECK');
+        await pool.execute('UPDATE pedido_preliminar SET vendedor_id=901 WHERE id=?',[recovered.orderId]);
+        assert.equal(await count(),1);
+        trace('El acuse rechaza el cambio de vendedor del preliminar y evita duplicar el pedido.');
+        trace('Respuesta perdida y reintentos desde dos dispositivos. Captador ARM y vendedor técnico 901. Un preliminar, un cierre y un acuse, 20/20 líneas, 83 unidades, USD 205,00. Sin pago, conversión comercial ni vendedor de cartera.');
+      }else trace('Respuesta perdida y reintentos desde dos dispositivos. Un cliente nuevo sin vendedor, un preliminar y un acuse, 20/20 líneas, 83 unidades, USD 205,00. Sin pago ni conversión comercial.');
     }else trace('Respuesta perdida después de guardar. Acuse recuperado en el móvil. Reintentos desde ambos equipos. Un único preliminar, titular y vendedor correctos, 20/20 líneas, 83 unidades, USD 205,00.');
     stage='vencimiento y renovación';
     await pool.execute("UPDATE carrito_wa_borradores SET estado=JSON_SET(estado,'$.expires',1) WHERE serie=?",[ids.series]);

@@ -5,6 +5,7 @@ import {createCartReader} from './cartStore';
 import {resolveCartDraft} from './resolveCartDraft';
 import {activeList,guestIdentity,isGuestSku,requireGuestLab} from './guestCatalog';
 import {crearPedidoPreliminar} from '@/data/data';
+import {armSeller,verifiedArmSeller} from './armMode';
 
 type Selection = {cartId:string; items:{sku:string;cantidad:number}[]};
 type Ticket = {proof:string;expires:number};
@@ -44,17 +45,18 @@ export type ArmFirst={
 };
 
 export async function requireArmFirst(db:ReadDB,id:number,arm:ArmFirst,lock=false){
-  if(process.env.GUEST_ARM_V156!=='1'||process.env.GUEST_ARM_WITHOUT_SELLER_V156!=='1'||
-     !valid(id)||![arm.series,arm.subject].every(x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x)))
+  if(!valid(id)||![arm.series,arm.subject].every(x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x)))
     throw new GuestIssue('ACCOUNT');
   await requireGuestLab(db);
-  // Una columna obligatoria impide avanzar. No modificar la réplica ni reemplazar NULL.
+  const seller=await verifiedArmSeller(db);
+  // La variante técnica admite vendedor obligatorio. La de 1.5.6 exige NULL.
   const [cols]=await db.execute<RowDataPacket[]>(`SELECT t.TABLE_NAME AS tabla FROM information_schema.TABLES t
     LEFT JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA=t.TABLE_SCHEMA AND c.TABLE_NAME=t.TABLE_NAME
     AND c.COLUMN_NAME='vendedor_id'
     WHERE t.TABLE_SCHEMA=DATABASE() AND t.ENGINE='InnoDB'
     AND t.TABLE_NAME IN ('clientes','pedido_preliminar','pedidos','remitos')
-    AND (c.IS_NULLABLE='YES' OR (c.COLUMN_NAME IS NULL AND t.TABLE_NAME IN ('pedidos','remitos')))`);
+    AND (c.IS_NULLABLE='YES' OR (c.IS_NULLABLE='NO' AND ?=1) OR
+      (c.COLUMN_NAME IS NULL AND t.TABLE_NAME IN ('pedidos','remitos')))`,[seller===null?0:1]);
   if(cols.length!==4) throw new GuestIssue('CHECK');
   if(lock){
     // El cliente ya está bloqueado por el acuse. Esperar también las decisiones e
@@ -78,10 +80,11 @@ export async function requireArmFirst(db:ReadDB,id:number,arm:ArmFirst,lock=fals
     [id,arm.series,arm.subject]);
   if(rows.length!==1) throw new GuestIssue('ACCOUNT');
   const row=rows[0],vence=Number(row.vence),revision=Number(row.revision),auth_id=Number(row.auth_id);
-  if(row.vendedor_id!==null || row.alta_verificada!==1 || row.condiciones_verificadas!==1 || row.primera_verificada!==1 ||
+  if((row.vendedor_id===null?null:Number(row.vendedor_id))!==seller ||
+     row.alta_verificada!==1 || row.condiciones_verificadas!==1 || row.primera_verificada!==1 ||
      !valid(vence)||vence<=Date.now()||!valid(revision)||!valid(auth_id)||
      typeof row.referencia!=='string'||!/^[a-zA-Z0-9_-]{8,64}$/.test(row.referencia)) throw new GuestIssue('ACCOUNT');
-  return {vence,revision,referencia:row.referencia,auth_id,vendedor_id:null,recompra_verificada:0,
+  return {vence,revision,referencia:row.referencia,auth_id,vendedor_id:seller,recompra_verificada:0,
     alta_verificada:1,condiciones_verificadas:1} as const;
 }
 
@@ -93,6 +96,7 @@ async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expir
     await db.execute('SELECT revision FROM carrito_invitado_dictamen WHERE cliente_id=? FOR SHARE',[id]);
     await db.execute('SELECT 1 FROM clientes_auth WHERE cliente_id=? FOR SHARE',[id]);
     await db.execute('SELECT 1 FROM vendedores v JOIN clientes c ON c.vendedor_id=v.id WHERE c.id=? FOR SHARE',[id]);
+    await db.execute('SELECT vendedor_id FROM carrito_invitado_tecnico WHERE id=1 FOR SHARE');
     await db.execute("SELECT 1 FROM remitos WHERE cliente_id=? AND tipo_remito='normal' FOR SHARE",[id]);
     await db.execute('SELECT 1 FROM pedidos p JOIN carrito_invitado_dictamen d ON d.remito_id=p.remito_id AND d.cliente_id=p.cliente_id WHERE d.cliente_id=? FOR SHARE',[id]);
   }
@@ -110,7 +114,7 @@ async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expir
   if(status.length!==1 || status[0].alta_verificada!==1) throw new GuestIssue('ACCOUNT');
   const flags=status[0];
   if(!valid(Number(flags.revision)) || !valid(Number(flags.vence)) || !valid(Number(flags.auth_id)) ||
-     (arm?flags.vendedor_id!==null:!valid(Number(flags.vendedor_id))) || typeof flags.referencia!=='string' || flags.referencia.length<8 ||
+     (arm?flags.vendedor_id!==armSeller():!valid(Number(flags.vendedor_id))) || typeof flags.referencia!=='string' || flags.referencia.length<8 ||
      flags.condiciones_verificadas!==1 || ![0,1].includes(flags.recompra_verificada)) throw new GuestIssue('CHECK');
   const minimumCents=flags.recompra_verificada===1?policy.repeat:policy.first;
   if(!Number.isSafeInteger(minimumCents)||minimumCents<0) throw new GuestIssue('CHECK');
@@ -151,7 +155,7 @@ async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expir
   if(Date.now()>=until) throw new GuestIssue('EXPIRED');
   // Vincular la conformidad a la decisión y lista exactas, sin exponer datos internos al visitante.
   const binding=[list.tag,identities,flags.revision,flags.referencia,flags.auth_id,flags.vendedor_id,flags.recompra_verificada];
-  if(arm) binding.push('arm/1.5.6',arm.series,arm.subject);
+  if(arm) binding.push(flags.vendedor_id===null?'arm/1.5.6':'arm/1.5.7',arm.series,arm.subject);
   return {lines,totalCents,minimumCents,expires:until,binding};
 }
 export async function reviewGuest(db:ReadDB,id:number,body:unknown,policy:Policy,arm?:ArmFirst){
@@ -171,10 +175,13 @@ export async function reviewGuest(db:ReadDB,id:number,body:unknown,policy:Policy
 }
 type Guard = (cx:ReadDB)=>Promise<void>;
 function orderReceipt(id:number,selection:Selection,ticket:Ticket,guard?:Guard,arm?:ArmFirst):DraftReceipt {
+  const seller=arm?armSeller():null;
+  if(seller!==null&&typeof arm?.afterOrder!=='function')throw new GuestIssue('CHECK');
   const data=arm?[id,selection,ticket,arm.series,arm.subject]:[id,selection,ticket];
   const digest=createHash('sha256').update(JSON.stringify(data)).digest('hex');
   let repeated=false;
   return {
+    ...(seller!==null?{armTechnical:true as const}:{}),
     get repeated(){return repeated},
     async find(cx){
       await requireGuestLab(cx);
@@ -197,8 +204,9 @@ function orderReceipt(id:number,selection:Selection,ticket:Ticket,guard?:Guard,a
       const [res]=await cx.execute<ResultSetHeader>('UPDATE carrito_invitado_acuses SET pedido_id=? WHERE cart_id=UNHEX(?) AND cliente_id=? AND huella=UNHEX(?) AND pedido_id IS NULL',[orderId,selection.cartId,id,digest]);
       if(!valid(orderId) || res.affectedRows!==1) throw new GuestIssue('CHECK');
       if(arm){
+        if(seller!==await verifiedArmSeller(cx))throw new GuestIssue('CHECK');
         const [proof]=await cx.execute<RowDataPacket[]>(
-          'SELECT id FROM pedido_preliminar WHERE id=? AND cliente_id=? AND vendedor_id IS NULL FOR SHARE',[orderId,id]);
+          'SELECT id FROM pedido_preliminar WHERE id=? AND cliente_id=? AND (vendedor_id <=> ?) FOR SHARE',[orderId,id,seller]);
         if(proof.length!==1) throw new GuestIssue('CHECK');
         // El mismo PoolConnection que guarda cabecera, detalle y acuse.
         await arm.afterOrder?.(cx as PoolConnection,orderId);
