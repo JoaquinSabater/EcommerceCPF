@@ -91,6 +91,20 @@ export function middleware(request: NextRequest) {
     return response;
   }
 
+  if (pathname === '/api/invitado/activar' || pathname === '/invitado/activar') {
+    if (!guestEnabled || process.env.GUEST_NOTICES_V163 !== '1' ||
+        process.env.NEXT_PUBLIC_GUEST_NOTICES_V163 !== '1' || request.nextUrl.search)
+      return new NextResponse(null, {status:404, headers:noStore});
+    if (pathname === '/invitado/activar' ? !readPage : request.method !== 'POST')
+      return new NextResponse(null, {status:405, headers:noStore});
+    const res = NextResponse.next();
+    res.headers.set('Cache-Control','private, no-store');
+    res.headers.set('Referrer-Policy','no-referrer');
+    res.headers.set('X-Frame-Options','DENY');
+    res.headers.set('X-Robots-Tag','noindex, nofollow');
+    return res;
+  }
+
   if (pathname === '/api/invitado/cotizacion') {
     if (!guestEnabled || process.env.NEXT_PUBLIC_GUEST_ARS_V161 !== '1' ||
         process.env.GUEST_ARS_V161 !== '1' || process.env.GUEST_SHOW_PRICES !== '1')

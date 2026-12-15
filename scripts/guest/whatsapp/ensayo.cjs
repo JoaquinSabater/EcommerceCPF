@@ -447,6 +447,10 @@ async function run({origin,account,password,pool,crearCuenta}){
     if(process.env.GUEST_PENDING_V158==='1'){
       stage='pedido como invitado desde tienda';
       await require('../arm158/web.cjs').run({page:await create(390),origin,pool});
+      if(process.env.GUEST_NOTICES_V163==='1'){
+        stage='activación y consulta de pedidos';
+        await require('../access163/web.cjs').run({create,pool,origin});
+      }
     }
     assert.equal(errors,0);assert.equal(foreign,0);
   }catch(err){

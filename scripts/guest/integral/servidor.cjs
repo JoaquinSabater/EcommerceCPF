@@ -80,6 +80,7 @@ async function run(){
       const allowed=['/','/public','/public/carrito','/invitado','/favicon.ico','/logo_orange_on_transparent.png','/cart.svg','/not-image.png','/api/auth/login','/api/invitado/productos','/api/invitado/revisar','/api/invitado/confirmar'];
       if(process.env.GUEST_SEARCH_V151==='1')allowed.push('/api/search');
       if(process.env.GUEST_PROFILE_V1510==='1')allowed.push('/api/invitado/catalogos');
+      if(process.env.GUEST_NOTICES_V163==='1')allowed.push('/invitado/activar','/api/invitado/activar');
       if(process.env.GUEST_ARS_V161==='1')allowed.push('/api/invitado/cotizacion');
       if(whatsapp)allowed.push('/api/invitado/arm','/api/invitado/seleccion','/invitado/seleccion');
       if(target.origin!==origin||(!allowed.includes(url)&&!url.startsWith('/_next/static/')&&url!=='/_next/image')){

@@ -10,6 +10,9 @@ export async function pendingRequest(body:Record<string,unknown>){
 export type Progress={stage?:string;convertedLines?:number;totalLines?:number};
 export function pendingNotice(progress?:Progress){
   const {stage,convertedLines:done=0,totalLines:total=0}=progress??{};
+  const notices=process.env.NEXT_PUBLIC_GUEST_NOTICES_V163==='1';
+  if(notices&&stage==='pending')return 'Recibimos tu pedido. Podés cerrar esta página. Ventas y Administración van a revisar tus datos. Te avisaremos por los canales habilitados. El envío se cotiza aparte. Todavía no hay reserva de mercadería ni cobro.';
+  if(notices&&stage==='processed')return 'Ya procesamos todos los códigos de tu pedido. Consultá Mis pedidos para ver el estado. El despacho se informa por separado.';
   if(stage==='partial'&&Number.isSafeInteger(done)&&Number.isSafeInteger(total)&&done>0&&total>done&&total<=250){
     const left=total-done;
     return `Ya procesamos ${done} de ${total} códigos. ${left===1?'Queda 1 pendiente':'Quedan '+left+' pendientes'}. Podés volver a consultar este pedido sin enviarlo de nuevo.`;

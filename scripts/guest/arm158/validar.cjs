@@ -109,6 +109,8 @@ async function validar(cx,d){
       const [[base]]=await cx.query('SELECT DATABASE() db');
       if(/^(prueba|tienda)_[a-f0-9]{16}$/.test(base.db)){
         result.emision=await require('../arm1510/solicitado.cjs').automatico(cx,d.pedido_id,rows[0].cliente_id);
+        if(process.env.GUEST_NOTICES_V163==='1')
+          await require('../../../src/lib/guestNotices.ts').enqueueNotice(cx,d.pedido_id,'approval');
       }
     }
     await cx.commit();

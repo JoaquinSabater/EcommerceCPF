@@ -52,6 +52,10 @@ async function banco(pool,sembrarAnterior){
     assert(/^(prueba|tienda)_[a-f0-9]{16}$/.test(db.db)&&Number(db.offline)===1);
     await instalar(cx,true,sembrarAnterior);
   }finally{cx.release()}
+  if(process.env.GUEST_NOTICES_V163==='1'){
+    await require('../notices163/banco.cjs').instalar(pool);
+    await require('../access163/instalar.cjs').banco(pool);
+  }
 }
 async function main(){
   const cmd=process.argv[2];

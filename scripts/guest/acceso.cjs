@@ -38,7 +38,7 @@ const root = modules['../middleware'] = load('middleware.ts');
 const active = load('src/middleware.ts');
 assert.deepEqual(active.config.matcher, ['/invitado', '/invitado/seleccion', '/api/invitado/seleccion',
   '/api/invitado/arm', '/api/invitado/productos', '/api/invitado/catalogos',
-  '/api/invitado/cotizacion', '/api/invitado/revisar', '/api/invitado/confirmar']);
+  '/api/invitado/cotizacion', '/invitado/activar', '/api/invitado/activar', '/api/invitado/revisar', '/api/invitado/confirmar']);
 function request(url, method = 'GET', cookie = '') {
   const req = new server.NextRequest(base + url, { method, headers: { cookie, 'user-agent': 'QA local' } });
   const handler = active.config.matcher.includes(req.nextUrl.pathname) ? active : root;
@@ -86,6 +86,21 @@ async function http() {
   }
   for(const name of controls.slice(2))delete env[name];
   console.log('PASS · La referencia general exige precios públicos y activación explícita. Solo lectura.');
+  for(const [route,method] of [['/invitado/activar','GET'],['/api/invitado/activar','POST']]){
+    env.GUEST_NOTICES_V163=env.NEXT_PUBLIC_GUEST_NOTICES_V163='1';
+    const active=request(route,method);
+    through(active);
+    assert.match(active.headers.get('cache-control'),/no-store/);
+    assert.equal(active.headers.get('referrer-policy'),'no-referrer');
+    assert.equal(request(route+'?extra=test',method).status,404);
+    assert.equal(request(route,method==='POST'?'GET':'POST').status,405);
+    for(const key of ['GUEST_NOTICES_V163','NEXT_PUBLIC_GUEST_NOTICES_V163','NEXT_PUBLIC_GUEST_CART','GUEST_CART_ENABLED']){
+      env[key]='0';assert.equal(request(route,method).status,404);env[key]='1';
+    }
+    delete env.GUEST_NOTICES_V163;
+    delete env.NEXT_PUBLIC_GUEST_NOTICES_V163;
+  }
+  console.log('PASS · Acceso a primera compra desactivado por defecto, sin parámetros en la URL ni caché.');
   for(const [front,back,profile,pending,wa] of [['1','1','0','1','1'],['1','1','1','0','1'],['1','1','1','1','0'],['0','1','1','1','1'],['1','0','1','1','1']]){
     flags(front,back);
     Object.assign(env,{GUEST_WHATSAPP_V155:wa,GUEST_PROFILE_V1510:profile,GUEST_PENDING_V158:pending});
