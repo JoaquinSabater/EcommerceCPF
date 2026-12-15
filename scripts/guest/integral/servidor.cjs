@@ -61,6 +61,7 @@ async function seed(pool,password){
     await require('../arm158/instalar.cjs').banco(pool);
   }
   if(process.env.GUEST_QUICK_V160==='1')await require('./rapido.cjs').seed(pool);
+  if(process.env.GUEST_ARS_V161==='1')await require('./pesos.cjs').seed(pool);
   if(!arm156)await pool.execute('UPDATE clientes_auth SET password_hash=? WHERE cliente_id=37',[await bcrypt.hash(password,8)]);
   assert.equal(Number((await pool.query('SELECT COUNT(*) n FROM pedido_preliminar'))[0][0].n),0);
 }
@@ -79,6 +80,7 @@ async function run(){
       const allowed=['/','/public','/public/carrito','/invitado','/favicon.ico','/logo_orange_on_transparent.png','/cart.svg','/not-image.png','/api/auth/login','/api/invitado/productos','/api/invitado/revisar','/api/invitado/confirmar'];
       if(process.env.GUEST_SEARCH_V151==='1')allowed.push('/api/search');
       if(process.env.GUEST_PROFILE_V1510==='1')allowed.push('/api/invitado/catalogos');
+      if(process.env.GUEST_ARS_V161==='1')allowed.push('/api/invitado/cotizacion');
       if(whatsapp)allowed.push('/api/invitado/arm','/api/invitado/seleccion','/invitado/seleccion');
       if(target.origin!==origin||(!allowed.includes(url)&&!url.startsWith('/_next/static/')&&url!=='/_next/image')){
         response.writeHead(404);response.end();return;
@@ -124,6 +126,7 @@ async function run(){
         await pool.execute('INSERT INTO clientes_auth(id,cliente_id,password_hash) VALUES(3,41,?)',[await bcrypt.hash(password,8)]);
       };
       await require('../whatsapp/ensayo.cjs').run({origin,account,password,pool,crearCuenta});
+      if(process.env.GUEST_ARS_V161==='1')assert(api['GET /api/invitado/cotizacion 200']>=1);
       for(const route of ['POST /api/invitado/arm 200','POST /api/invitado/seleccion 200']){
         assert(api[route]>=1,'Falta '+route);
       }

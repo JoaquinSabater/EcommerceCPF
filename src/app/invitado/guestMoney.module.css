@@ -1,0 +1,11 @@
+.pair,.inline{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.pair{display:inline-flex;max-width:100%;min-width:0;flex-direction:column;gap:2px;vertical-align:top;line-height:1.25}
+.pair .ars,.inline .ars{font-weight:500;letter-spacing:0;color:var(--ars-ink,#346155)}
+.pair .ars{display:block;font-size:clamp(12px,.82em,16px)}
+.pack{display:block;font-size:12px;font-weight:500;line-height:1.4;letter-spacing:0;overflow-wrap:anywhere;margin-top:4px}
+.notice{font:12px/1.4 Arial,Helvetica,sans-serif;display:flex;align-items:center;justify-content:space-between;
+  margin-top:9px;color:var(--muted,#516579);border-left:3px solid #569784;padding-left:10px;gap:8px;overflow-wrap:anywhere}
+.notice div span{font-weight:700;color:#26594e}
+.notice button[aria-label]{flex:none;display:grid;place-items:center;min-height:38px;min-width:38px;border:1px solid #ccd8d8;
+  border-radius:10px;background:#fff;color:#26594e;padding:4px}
+.notice button[aria-label]:hover{background:#e6f4ed}

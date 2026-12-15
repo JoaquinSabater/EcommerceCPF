@@ -71,6 +71,7 @@ function foto(path){
 async function run({page,origin,pool,capture}){
   await offline(pool);
   assert.match(origin,/^https:\/\/127\.0\.0\.1:\d+$/);
+  const pesos=process.env.GUEST_ARS_V161==='1'?require('./pesos.cjs'):null;
   const scope=page.locator('.browse');
   const button=(name,where=page)=>where.getByRole('button',{name,exact:true});
   const row=sku=>scope.locator('[data-quick-sku="'+sku+'"]');
@@ -149,6 +150,10 @@ async function run({page,origin,pool,capture}){
     assert(data.quick.benefits[0].until>Date.now());
     await row('TEST0004').waitFor();
     const pack=row('TEST0004'),input=pack.locator('input');
+    if(pesos){
+      await pesos.price(pack,100);
+      await pesos.price(pack.locator('[data-pack-price]'),1000);
+    }
     for(const invalid of ['3','-10','2.5','10000']){
       await input.fill(invalid);
       await input.press('Enter');
@@ -158,6 +163,7 @@ async function run({page,origin,pool,capture}){
     await input.fill('10');
     await input.press('Enter');
     assert.deepEqual(await saved(),[{sku:'TEST0004',cantidad:10}]);
+    if(pesos)await pesos.price(pack.locator('[data-quick-subtotal]'),1000);
     await input.fill('11');
     await input.press('Enter');
     await button('Abrir carrito').click();
@@ -168,6 +174,7 @@ async function run({page,origin,pool,capture}){
     await button('Cerrar carrito').click();
     await button('Abrir carrito').click();
     await page.locator('aside [data-quick-progress]').filter({hasText:'USD 190,00'}).waitFor();
+    if(pesos)await pesos.price(page.locator('aside [data-quick-progress]'),19000);
     await button('Cerrar carrito').click();
     await input.fill('0');
     await input.press('Enter');
@@ -181,6 +188,7 @@ async function run({page,origin,pool,capture}){
     assert.equal((await ids('top')).length,0);
     assert.equal((await ids('more')).length,0);
     assert.deepEqual(await ids('alternatives'),['PROTEC01']);
+    if(pesos)await pesos.price(section('alternatives').first(),200);
     assert.equal(await row('TEST0003').count(),0);
     assert.deepEqual(await saved(),[]);
     await request('A57',()=>search.fill('A57'));
@@ -197,6 +205,10 @@ async function run({page,origin,pool,capture}){
     const top=await ids('top'),more=await ids('more');
     assert.deepEqual(top,['PROTEC01','PROTEC02','PROTEC03','PROTEC06','PROTEC07']);
     assert(more.length>0&&new Set([...top,...more]).size===top.length+more.length);
+    if(pesos){
+      await pesos.price(section('top').first(),200);
+      await pesos.price(section('more').first(),250);
+    }
     await advice.evaluate(el=>el.scrollIntoView({block:'start'}));
     await width();
     await capture('19-sugerencias');
@@ -220,11 +232,18 @@ async function run({page,origin,pool,capture}){
     const photo=gallery.locator('img[data-main-photo]');
     await photo.evaluate(e=>e.decode());
     assert((await photo.getAttribute('src')).endsWith('/productos/1581/portada/alba.jpg'));
+    if(pesos)await pesos.price(gallery,250);
     await button('Cerrar detalle',gallery).click();
     trace('Dos fotos de diseño para 20 variantes. Se abrió y cerró la foto del diseño y código correctos.');
 
     await button('Ver productos',scope).click();
+    if(pesos)await pesos.price(card('PROTEC01'),200);
     const normal=await compare(false);
+    if(pesos){
+      await pesos.price(page.locator('.fixedCart'),20500);
+      await card('PROTEC01').evaluate(el=>el.scrollIntoView({block:'start'}));
+      await capture('21-fichas-ars');
+    }
     await clear();
     await button('Pedido rápido',scope).click();
     const fast=await compare(true);
@@ -232,8 +251,14 @@ async function run({page,origin,pool,capture}){
     trace('Carga de 20 SKU, 83 unidades, USD 205 en ambas vistas. Eventos observados en fichas '+JSON.stringify(normal)+
       ', en lista '+JSON.stringify(fast)+'. Reducción '+((1-total(fast)/total(normal))*100).toFixed(1)+' % en la carga, sin contar navegación ni medir tiempo humano.');
     for(const {sku,cantidad,unitCents} of finalItems){
-      const subtotal=await row(sku).locator('[data-quick-subtotal]').textContent();
+      const cell=row(sku).locator('[data-quick-subtotal]');
+      const subtotal=await (pesos?cell.locator('[data-usd]'):cell).textContent();
       assert.equal(subtotal,'USD '+(cantidad*unitCents/100).toFixed(2).replace('.',','));
+    }
+    if(pesos){
+      await pesos.price(page.locator('.fixedCart'),20500);
+      await pesos.lines(scope.locator('[data-quick-sku]'),'Pedido rápido');
+      await pesos.refresh({page,pool,origin,saved,capture});
     }
     await button('Ver productos',scope).click();
     for(const {sku,cantidad} of expected)assert.equal(await card(sku).locator('input').inputValue(),String(cantidad));
@@ -255,6 +280,10 @@ async function run({page,origin,pool,capture}){
       await page.setViewportSize({width:w,height:w>900?880:844});
       await page.evaluate(()=>document.fonts.ready);
       await width();
+      if(pesos){
+        await pesos.price(row('PROTEC01'),200);
+        await pesos.price(row('PROTEC01').locator('[data-quick-subtotal]'),1000);
+      }
       if(w===390||w===1280){
         await page.evaluate(async()=>{
           window.scrollTo(0,0);
@@ -280,6 +309,13 @@ async function run({page,origin,pool,capture}){
     await progress.filter({hasText:'Alcanzaste el mínimo'}).filter({hasText:'USD 45,00'}).waitFor();
     assert.equal(await page.locator('aside .row').count(),20);
     await page.locator('aside .total').filter({hasText:'USD 205,00'}).waitFor();
+    if(pesos){
+      await pesos.price(page.locator('aside .total'),20500);
+      await pesos.lines(page.locator('aside .row'),'Panel de la tienda');
+      await pesos.price(progress,4500);
+      await width();
+      await capture('23-carrito-ars');
+    }
     trace('20 subtotales y cantidades exactos al alternar vistas y recargar. Sin desborde horizontal en 320, 360, 390 y 1280 px. Mínimo alcanzado y USD 45 para la meta sintética. Pasa el mismo carrito a la ficha de alta.');
   }catch(e){
     console.error('Pedido rápido 1.6.0',String(e.stack||e).slice(0,1200));

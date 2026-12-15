@@ -1,6 +1,7 @@
 'use client';
 import GuestCheckout from '../GuestCheckout';
 import {QuickProgress} from '../QuickAdvice';
+import {Price,RateNotice} from '../GuestMoney';
 import {pendingNotice,pendingRequest,type Progress} from '../pendingRequest';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
@@ -15,7 +16,6 @@ type Difference={sku:string;kind:'stock'|'price'|'step'|'unavailable';unitCents?
 type Review={proof:string;expires:number;minimumCents:number;totalCents:number;canConfirm:boolean;
   lines:{sku:string;description?:string;cantidad:number;cents:number;subtotal:number}[]};
 type Action='open'|'login'|'verify'|'save'|'signup'|'review'|'confirm';
-const money=(cents:number)=>'USD '+(cents/100).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2});
 const valid=(qty:string)=>/^[1-9]\d{0,3}$/.test(qty);
 const tips:Record<string,string>={
   CHECK:'No pudimos validar todos los datos. Revisá los códigos o consultanos por WhatsApp.',
@@ -29,7 +29,7 @@ const tips:Record<string,string>={
   GONE:'Este enlace no está disponible para tu sesión. Pedí uno nuevo en el chat de origen.',
   LIMIT:'Alcanzaste el límite de intentos. Volvé a intentarlo más tarde.'
 };
-const differenceText=(d:Difference)=>d.kind==='price'&&d.unitCents!=null?'Nuevo precio por unidad de '+money(d.unitCents):
+const differenceText=(d:Difference)=>d.kind==='price'&&d.unitCents!=null?<>Nuevo precio por unidad de <Price cents={d.unitCents} inline/></>:
   d.kind==='stock'?'Stock insuficiente. Reducí la cantidad o quitá el artículo.':
   d.kind==='step'?'Ahora se vende en múltiplos de '+d.step+'.':'Por ahora no disponible. Quitalo para continuar.';
 const editable=(draft:Draft):Edit[]=>draft.items.map(row=>({...row,quantity:String(row.cantidad)}));
@@ -256,15 +256,16 @@ export default function Selection(){
         <div className={styles.columns}>
           <aside ref={summary} tabIndex={-1} className={styles.summary} aria-label="Resumen">
             <h2>{review?'Total a confirmar':dirty?'Subtotal estimado':differences.length?'Subtotal anterior':'Subtotal'}</h2>
-            <strong aria-live="polite">{total===null?'Por verificar':money(total)}</strong>
+            <strong aria-live="polite">{total===null?'Por verificar':<Price cents={total}/>}</strong>
             <p>{rows.length} {rows.length===1?'código':'códigos'}{!invalid&&' · '+units+(units===1?' unidad':' unidades')}</p>
+            <RateNotice refreshKey={review?.expires??'draft-'+draft.version}/>
             {quick&&draft.digital&&!draft.account&&!review&&!blocked&&!differences.length&&total!==null&&
               <QuickProgress amount={total} minimum={20000}/>}
             {blocked?<button className={styles.primary} disabled={busy} onClick={()=>send('open')}>
               {blocked==='uncertain'?'Comprobar mi pedido':'Recargar selección'}</button>:
             review?<>
               <p>Envío aparte. Confirmar genera un pedido preliminar sin cobro ni reserva de stock.</p>
-              {review.totalCents<review.minimumCents&&<p className={styles.alert}>Te faltan {money(review.minimumCents-review.totalCents)} para el mínimo.</p>}
+              {review.totalCents<review.minimumCents&&<p className={styles.alert}>Te faltan <Price cents={review.minimumCents-review.totalCents} inline/> para el mínimo.</p>}
               {!review.canConfirm&&<p>La confirmación está deshabilitada.</p>}
               <button className={styles.primary} disabled={busy||!review.canConfirm||review.totalCents<review.minimumCents}
                 onClick={()=>send('confirm',{version,proof:review.proof,expires:review.expires})}>Confirmar pedido<Check size={18}/></button>
@@ -318,8 +319,8 @@ export default function Selection(){
                   <span>{row.sku}</span>
                 </div>
                 <div className={styles.amount}>
-                  <b>{quote?money(quote.subtotal):available&&cents!=null?money(quantity*cents):'Por verificar'}</b>
-                  <small>{cents!=null?money(cents)+' c/u':'Precio al guardar'}</small>
+                  <b>{quote?<Price cents={quote.subtotal}/>:available&&cents!=null?<Price cents={quantity*cents}/>:'Por verificar'}</b>
+                  <small>{cents!=null?<Price cents={cents} suffix=" c/u"/>:'Precio al guardar'}</small>
                 </div>
                 {quote?<p>{quote.cantidad} {quote.cantidad===1?'unidad':'unidades'}</p>:
                 <fieldset className={styles.editor} disabled={busy||!!blocked||!!review}>
@@ -333,7 +334,7 @@ export default function Selection(){
                   {d.kind==='price'&&d.unitCents!=null?
                     <button disabled={busy||!!blocked||row.accepted!=null} className={styles.secondary}
                       aria-label={'Aceptar precio de '+row.sku} onClick={()=>update(row.sku,{accepted:d.unitCents})}>
-                      {row.accepted!=null?'Precio aceptado':'Aceptar '+money(d.unitCents)+' c/u'}
+                      {row.accepted!=null?'Precio aceptado':<Price cents={d.unitCents} inline prefix="Aceptar " suffix=" c/u"/>}
                     </button>:differenceText(d)}
                 </div>)}
               </article>
@@ -344,7 +345,7 @@ export default function Selection(){
           summary.current?.focus({preventScroll:true});window.scrollTo({top:0});
         }}>
           <ArrowUp size={17}/>Ver resumen
-          <span>{dirty?'Sin guardar':total==null?'Por verificar':money(total)}</span>
+          <span>{dirty?'Sin guardar':total==null?'Por verificar':<Price cents={total}/>}</span>
         </button>}
       </>}
     </div>

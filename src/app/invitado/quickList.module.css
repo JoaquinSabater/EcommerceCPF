@@ -57,7 +57,7 @@
 .identity svg,.total svg {color:#a63d08;flex:none}
 .meta {margin-top:2px}
 .price {grid-area:unit;font-size:13px}
-.price span {color:var(--muted);font-size:12px}
+.price {color:var(--muted);font-variant-numeric:tabular-nums}
 .controls {grid-area:control;min-width:0}
 .controls fieldset {margin:0;padding:0;border:0;min-width:0;width:100%}
 .controls :global(.quantity) {background:white}
@@ -97,5 +97,5 @@
   .labels span:first-child {text-align:left}
   .labels span:nth-child(3) {text-align:center}
   .price {text-align:right;font-size:14px}
-  .price span {display:none}
+  .price {overflow-wrap:anywhere}
 }

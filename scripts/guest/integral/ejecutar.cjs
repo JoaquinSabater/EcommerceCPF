@@ -9,6 +9,8 @@ const arm156=process.argv.includes('--arm156');
 const arm158=process.argv.includes('--arm1510')||process.argv.includes('--arm159')||process.argv.includes('--arm158');
 const arm157=arm158||process.argv.includes('--arm157');
 const rapido=process.argv.includes('--rapido');
+const pesos=process.argv.includes('--pesos');
+if(pesos&&!rapido)throw Error('El ensayo de pesos requiere --rapido');
 if(rapido&&!['--arm1510','--whatsapp','--busqueda','--fichas','--galeria','--rendimiento'].every(k=>process.argv.includes(k)))
   throw Error('Pedido rápido requiere --arm1510 --whatsapp --busqueda --fichas --galeria --rendimiento');
 if(arm158&&process.argv.includes('--arm157'))throw Error('Elegí un solo ensayo');
@@ -30,6 +32,7 @@ const env={PATH:process.env.PATH,HOME:tmp,TMPDIR:tmp,LANG:'C',TZ:'UTC',NODE_ENV:
   GUEST_PENDING_V158:arm158?'1':'0',NEXT_PUBLIC_GUEST_PENDING_V158:arm158?'1':'0',
   NEXT_PUBLIC_GUEST_DESIGNS_V158:arm158?'1':'0',
   GUEST_QUICK_V160:rapido?'1':'0',NEXT_PUBLIC_GUEST_QUICK_V160:rapido?'1':'0',
+  GUEST_ARS_V161:pesos?'1':'0',NEXT_PUBLIC_GUEST_ARS_V161:pesos?'1':'0',
   ...(arm157?{GUEST_ARM_SELLER_ID_V157:'901'}:{}),
   GUEST_ERP_SHEETS:process.argv.includes('--fichas')?'1':'0',
   GUEST_GALLERY_V153:process.argv.includes('--galeria')?'1':'0',

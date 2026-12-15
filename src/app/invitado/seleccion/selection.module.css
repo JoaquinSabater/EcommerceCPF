@@ -47,7 +47,7 @@
 .columns{display:grid;align-items:start;gap:16px}
 .summary{padding:18px;display:grid;gap:10px;border-top:3px solid #ef601f}
 .summary h2{font-size:15px;color:var(--muted)}
-.summary strong{font-size:28px;font-weight:700;letter-spacing:-1px;margin:-10px 0}
+.summary>strong{font-size:28px;font-weight:700;letter-spacing:-1px;margin:-10px 0;min-width:0}
 .summary .access{border-top:1px solid var(--line);margin-top:7px;padding-top:16px}
 .summary .access h2{color:var(--ink);font-size:16px}
 .page .alert,.page .success,.issueList{font-size:14px;border-radius:11px;padding:13px 15px}
@@ -65,7 +65,7 @@
 .list article+article{border-top:1px solid var(--line)}
 .product{min-width:0}
 .product span{display:block;color:var(--muted);font-size:12px;letter-spacing:.5px;margin-top:4px}
-.amount{display:grid;justify-items:end}
+.amount{display:grid;justify-items:end;gap:3px;text-align:right;min-width:0}
 .amount b{font-size:15px;letter-spacing:-.25px}
 .amount small{color:var(--muted);font-size:12px}
 .editor{display:flex;gap:4px;grid-column:1/-1;align-items:center;min-width:0}
@@ -75,7 +75,7 @@
 .editor button:last-child:enabled:hover{color:#ab3725}
 .changed .product h3,.problem{color:var(--accent)}
 .problem{grid-column:1/-1;font-size:14px;font-weight:600}
-.problem .secondary{width:auto;border-color:#de976f;color:var(--accent)}
+.problem .secondary{width:auto;max-width:100%;flex-wrap:wrap;border-color:#de976f;color:var(--accent)}
 @media(min-width:660px){
   .wrap{width:min(1100px,100% - 60px)}
   .page header .wrap{min-height:76px}
@@ -105,6 +105,7 @@
 @media(max-width:929px){
   .page{padding-bottom:calc(94px + env(safe-area-inset-bottom,0px))}
   .page .jump{display:flex;position:fixed;bottom:calc(12px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);width:min(410px,100% - 28px);padding:12px 16px;color:#fff;border-color:var(--ink);background:var(--ink);box-shadow:0 5px 16px #14263d30}
-  .jump span{margin-left:auto;font-size:14px}
+  .jump>span{margin-left:auto;font-size:14px;text-align:right;min-width:0}
+  .jump [data-ars]{color:inherit}
   .list :is(button,input,select){scroll-margin-bottom:90px}
 }

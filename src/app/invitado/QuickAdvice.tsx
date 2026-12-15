@@ -3,9 +3,9 @@ import {Check,ChevronDown,Plus,TrendingUp} from 'lucide-react';
 import {useEffect,useState} from 'react';
 import type {GuestQuick} from '@/lib/guestQuick';
 import type {GuestProduct} from '@/lib/guestCatalog';
+import {PackPrice,Price} from './GuestMoney';
 import styles from './quickAdvice.module.css';
 
-const money=(n:number)=>'USD '+(n/100).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2});
 const day=(s:string)=>s.split('-').reverse().join('/');
 const model=(p:GuestProduct)=>JSON.stringify([p.category,p.brand,p.model].map(s=>s.toLowerCase().replace(/\s+/g,'')));
 
@@ -63,7 +63,9 @@ export function QuickAdvice({data,catalog,lines,disabled,add,specific}:Props){
     const chosen=selected.has(p.sku);
     return <li key={p.sku} data-suggestion-sku={p.sku}>
       <div><strong>{p.description}</strong>
-        <small>{p.sku}{p.cents!==undefined?' · '+money(p.cents)+' c/u':''}{p.step===10?' · De a 10':''}</small>
+        <small>{p.sku}{p.step===10?' · De a 10':''}
+          {p.cents!==undefined&&<> · <Price cents={p.cents} suffix=" c/u" inline/><PackPrice cents={p.cents} step={p.step}/></>}
+        </small>
       </div>
       {chosen?<span><Check size={16}/>En carrito</span>:
         <button type="button" disabled={disabled} onClick={()=>add(p)}
@@ -103,10 +105,10 @@ export function QuickProgress({amount,minimum,benefits=[]}:{
   if(!minimum&&!next)return null;
   return <div className={styles.progress} data-quick-progress="" aria-live="polite">
     {minimum!=null&&minimum>0&&<>
-      <span>{amount<minimum?'Te faltan '+money(minimum-amount)+' para el mínimo de primera compra.':
+      <span>{amount<minimum?<>Te faltan <Price cents={minimum-amount} inline/> para el mínimo de primera compra.</>:
         'Alcanzaste el mínimo de primera compra.'}</span>
       <progress aria-label="Mínimo de primera compra" value={Math.min(minimum,amount)} max={minimum}/>
     </>}
-    {next&&<span>{next.label} · Faltan {money(next.targetCents-amount)}. Sujeto a verificación.</span>}
+    {next&&<span>{next.label} · Faltan <Price cents={next.targetCents-amount} inline/>. Sujeto a verificación.</span>}
   </div>;
 }

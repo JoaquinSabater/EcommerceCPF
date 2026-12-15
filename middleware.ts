@@ -91,6 +91,14 @@ export function middleware(request: NextRequest) {
     return response;
   }
 
+  if (pathname === '/api/invitado/cotizacion') {
+    if (!guestEnabled || process.env.NEXT_PUBLIC_GUEST_ARS_V161 !== '1' ||
+        process.env.GUEST_ARS_V161 !== '1' || process.env.GUEST_SHOW_PRICES !== '1')
+      return new NextResponse(null, {status:404,headers:noStore});
+    if (request.method !== 'GET') return new NextResponse(null, {status:405,headers:{...noStore,Allow:'GET'}});
+    return NextResponse.next();
+  }
+
   if (pathname === '/api/invitado/catalogos') {
     if (!guestEnabled || process.env.GUEST_WHATSAPP_V155 !== '1' || process.env.GUEST_PROFILE_V1510 !== '1' || process.env.GUEST_PENDING_V158 !== '1')
       return new NextResponse(null, {status:404,headers:noStore});

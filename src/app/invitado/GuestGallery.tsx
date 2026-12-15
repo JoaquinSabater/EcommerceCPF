@@ -14,7 +14,7 @@ const distance=(a:Point,b:Point)=>Math.max(1,Math.hypot(a.x-b.x,a.y-b.y));
 
 type Props={
   product:GuestProduct;
-  price?:string;
+  price?:ReactNode;
   quantity?:number;
   error:string;
   opener:HTMLButtonElement;
@@ -159,7 +159,7 @@ export default function GuestGallery({product:p,price,quantity,error,opener,clos
       <div className={css.footer}>
         {error&&<div role="alert">{error}</div>}
         <div>
-          {price?<strong>{price} <small>c/u</small></strong>:<strong>Precio al ingresar</strong>}
+          {price?<strong>{price}</strong>:<strong>Precio al ingresar</strong>}
           <small>{p.step===10?'De a 10':'Por unidad'}</small>
         </div>
         <div>

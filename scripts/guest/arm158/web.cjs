@@ -142,6 +142,7 @@ async function run({page,origin,pool}){
     await review(items,profile);
     await page.getByText('20 códigos · 83 unidades',{exact:true}).waitFor();
     await page.getByText('USD 205,00',{exact:true}).waitFor();
+    if(process.env.GUEST_ARS_V161==='1')await require('../integral/pesos.cjs').revision(page,'Web');
     assert.equal(await page.locator('main li').count(),20);
     await field('accepted').check();
     if(!auto)await capture('09-web-revision');

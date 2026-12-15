@@ -1,4 +1,5 @@
 'use client';
+import {PackPrice,Price,RateNotice} from './GuestMoney';
 import GuestCheckout from './GuestCheckout';
 import {pendingNotice,pendingRequest,type Progress} from './pendingRequest';
 import {useState,useMemo,useEffect,useRef} from 'react';
@@ -16,7 +17,7 @@ type Line={sku:string;cantidad:number};
 type Cart={cartId:string;items:Line[];until:number};
 type Review={lines:(Line & Pick<GuestProduct,'title'|'brand'|'model'|'description'> & {cents:number;subtotal:number})[];
   totalCents:number;minimumCents:number;expires:number;proof:string;canConfirm:boolean};
-const money=(cents:number)=>'USD '+(cents/100).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2});
+const money=(cents:number)=><Price cents={cents}/>;
 const fold=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 const fresh=():Cart=>({cartId:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join(''),items:[],until:Date.now()+86400000});
 function readCart(key:string):Cart|null{
@@ -373,7 +374,8 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     <div className="wrap layout">
       <section className="browse" inert={drawer && typeof window!=='undefined' && window.matchMedia('(max-width: 900px)').matches}>
         <h1>Armá tu pedido</h1>
-        <p>Primera compra desde USD 200 en mercadería. {!fast&&(guestMode?'Podés enviar tu pedido como invitado.':'Solo necesitás una cuenta habilitada para confirmar.')}</p>
+        <p>Primera compra desde <Price cents={20000} short inline/> en mercadería. {!fast&&(guestMode?'Podés enviar tu pedido como invitado.':'Solo necesitás una cuenta habilitada para confirmar.')}</p>
+        {!demo&&!drawer&&<RateNotice refreshKey={review?.expires}/>}
         {quickEnabled&&<div className={styles.view} role="group" aria-label="Vista del catálogo">
           <button type="button" aria-pressed={!fast} onClick={()=>setFast(false)}><LayoutGrid size={17}/>Ver productos</button>
           <button type="button" aria-pressed={fast} onClick={()=>setFast(true)}><List size={18}/>Pedido rápido</button>
@@ -400,7 +402,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         {load==='failed'&&<p role="alert">No pudimos completar el catálogo. <button className="link" onClick={()=>reload(n=>n+1)}>Reintentar</button></p>}
         {load==='loaded'&&!filtered.length&&(!advanced||!result.options.length)&&<p>
           {quick?.alternatives.length?'Sin disponibilidad para esta búsqueda.':'No encontramos artículos.'} <button className="link" onClick={resetFilters}>Ver todos</button></p>}
-        {quickEnabled&&fast?<QuickList rows={filtered} lines={lines} money={money}
+        {quickEnabled&&fast?<QuickList rows={filtered} lines={lines}
           controls={(p,n)=><fieldset disabled={frozen||!cart}>{stepper(p,n,true)}</fieldset>}
           inspect={(p,opener)=>{warnDetail('');inspect({sku:p.sku,opener})}}/>:
         <div className="gridCards">{filtered.slice(0,advanced?filtered.length:page).map(p=>{
@@ -416,7 +418,9 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
             <div className="data">
               <h3>{p.description}</h3>
               <div className="sku">{p.sku} · {p.step===10?'De a 10':'Por unidad'}</div>
-              {p.cents!==undefined&&<div className="price">{money(p.cents)} <small>c/u</small></div>}
+              {p.cents!==undefined&&<div className="price">
+                <Price cents={p.cents} suffix=" c/u"/><PackPrice cents={p.cents} step={p.step}/>
+              </div>}
               <fieldset disabled={frozen||!cart}>{n?stepper(p,n):<button className="add" onClick={()=>change(p.sku,p.step)}><Plus size={18}/> {p.step===10?'Agregar 10':'Agregar'}</button>}</fieldset>
             </div>
           </article>
@@ -428,6 +432,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
       <aside ref={container} className={drawer?'shown':''} aria-label="Mi pedido">
         <div className="panelTitle"><ShoppingBag size={22}/><h2>{review?'Revisá tu pedido':'Tu carrito'}</h2>
           <button aria-label="Cerrar carrito" className="close" onClick={()=>open(false)}><X size={21}/></button></div>
+        {!demo&&drawer&&<RateNotice refreshKey={review?.expires}/>}
         {!local&&<p role="alert">Tu navegador no permite guardar la selección. Habilitá el almacenamiento antes de salir.</p>}
         {advanced&&undo&&!frozen&&<button className="link" onClick={()=>{if(locked.current)return;save({...fresh(),items:undo});setUndo(null);say('');reload(n=>n+1)}}>Deshacer último cambio</button>}
         {notice&&<div className="notice" role="alert">{notice}</div>}
@@ -451,7 +456,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
                       d.kind==='stock'?'La cantidad solicitada supera la disponible.':
                       d.kind==='step'?'Ahora se vende de a '+d.step+'.':'No disponible para este pedido.'}
                   </small>)}
-                {refreshLine?<small>{load==='failed'?'A verificar':'Actualizando…'}</small>:q?<small>{q.cantidad} × {money(q.cents)}</small>:p?<>{p.cents!==undefined&&<small>{money(p.cents)} c/u</small>}<fieldset disabled={frozen}>{stepper(p,l.cantidad)}</fieldset></>:<small>{load==='loading'?'Cargando…':'No disponible'}</small>}</div>
+                {refreshLine?<small>{load==='failed'?'A verificar':'Actualizando…'}</small>:q?<small><Price prefix={q.cantidad+' × '} cents={q.cents}/></small>:p?<>{p.cents!==undefined&&<small><Price cents={p.cents} suffix=" c/u"/></small>}<fieldset disabled={frozen}>{stepper(p,l.cantidad)}</fieldset></>:<small>{load==='loading'?'Cargando…':'No disponible'}</small>}</div>
               <div className="lineTotal">{refreshLine?'':q?money(q.subtotal):p?.cents!==undefined&&l.cantidad%p.step===0?money(l.cantidad*p.cents):''}
                 {!review&&<button aria-label={'Quitar '+l.sku} disabled={frozen} onClick={()=>change(l.sku,0)}><Trash2 size={17}/></button>}</div>
             </div>;
@@ -460,7 +465,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
           <div className="total"><span>Subtotal</span><b>{priceSummary}</b></div>
           {progress&&<QuickProgress amount={amount} minimum={progress.minimumCents} benefits={progress.benefits}/>}
           {recheck?<button disabled={busy} className="action" onClick={()=>submit('revisar')}>Verificar envío anterior</button>:review?<><p>Precios con IVA incluido. Envío aparte. Confirmar envía un pedido preliminar y no genera un cobro.</p>
-            {review.minimumCents>review.totalCents&&<p className="notice">Te faltan {money(review.minimumCents-review.totalCents)} para el mínimo de {money(review.minimumCents)}.</p>}
+            {review.minimumCents>review.totalCents&&<p className="notice">Te faltan <Price cents={review.minimumCents-review.totalCents} inline/> para el mínimo de <Price cents={review.minimumCents} inline/>.</p>}
             {!review.canConfirm&&<p>La tienda está en modo de prueba. El envío está deshabilitado.</p>}
             <button className="action" disabled={busy||!review.canConfirm||review.minimumCents>review.totalCents} onClick={()=>submit('confirmar')}>
               {busy?'Verificando…':uncertain?'Comprobar envío':demo?'Simular confirmación':'Confirmar pedido'}<Check size={19}/></button>
@@ -480,10 +485,10 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     {(!!units||!!order)&&!drawer&&<button className="fixedCart" onClick={()=>open(true)}><ShoppingBag size={20}/>
       <span>{order?'Ver resultado':'Ver carrito · '+count}
         {progress?.minimumCents&&amount<progress.minimumCents?
-          <small>Faltan {money(progress.minimumCents-amount)} para la primera compra</small>:null}
+          <small>Faltan <Price cents={progress.minimumCents-amount} inline/> para la primera compra</small>:null}
       </span><b>{order?'':priceSummary}</b></button>}
     {item&&detail&&<GuestGallery key={item.sku} product={item} opener={detail.opener} close={()=>inspect(null)}
-      price={item.cents===undefined?undefined:money(item.cents)} quantity={chosen} error={detailError}>
+      price={item.cents===undefined?undefined:<><Price cents={item.cents} suffix=" c/u"/><PackPrice cents={item.cents} step={item.step}/></>} quantity={chosen} error={detailError}>
       <fieldset disabled={frozen||!cart}>
         {chosen?stepper(item,chosen):<button className="action" onClick={()=>change(item.sku,item.step)}>
           <ShoppingBag size={18}/>Agregar al carrito

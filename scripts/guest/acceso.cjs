@@ -38,7 +38,7 @@ const root = modules['../middleware'] = load('middleware.ts');
 const active = load('src/middleware.ts');
 assert.deepEqual(active.config.matcher, ['/invitado', '/invitado/seleccion', '/api/invitado/seleccion',
   '/api/invitado/arm', '/api/invitado/productos', '/api/invitado/catalogos',
-  '/api/invitado/revisar', '/api/invitado/confirmar']);
+  '/api/invitado/cotizacion', '/api/invitado/revisar', '/api/invitado/confirmar']);
 function request(url, method = 'GET', cookie = '') {
   const req = new server.NextRequest(base + url, { method, headers: { cookie, 'user-agent': 'QA local' } });
   const handler = active.config.matcher.includes(req.nextUrl.pathname) ? active : root;
@@ -74,6 +74,18 @@ async function http() {
     assert.equal(request(route,method==='GET'?'POST':'GET').status,405);
   }
   const masters='/api/invitado/catalogos';
+  const fx='/api/invitado/cotizacion';
+  const controls=['NEXT_PUBLIC_GUEST_CART','GUEST_CART_ENABLED','GUEST_SHOW_PRICES','GUEST_ARS_V161','NEXT_PUBLIC_GUEST_ARS_V161'];
+  for(const name of controls)env[name]='1';
+  through(request(fx));
+  for(const method of ['POST','PUT','DELETE','HEAD'])assert.equal(request(fx,method).status,405);
+  for(const name of controls){
+    env[name]='0';
+    assert.equal(request(fx).status,404);
+    env[name]='1';
+  }
+  for(const name of controls.slice(2))delete env[name];
+  console.log('PASS · La referencia general exige precios públicos y activación explícita. Solo lectura.');
   for(const [front,back,profile,pending,wa] of [['1','1','0','1','1'],['1','1','1','0','1'],['1','1','1','1','0'],['0','1','1','1','1'],['1','0','1','1','1']]){
     flags(front,back);
     Object.assign(env,{GUEST_WHATSAPP_V155:wa,GUEST_PROFILE_V1510:profile,GUEST_PENDING_V158:pending});

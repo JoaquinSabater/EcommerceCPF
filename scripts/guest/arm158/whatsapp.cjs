@@ -36,6 +36,7 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   const key=new URL(url).hash.slice(1);
   assert.match(key,/^[a-f0-9]{64}$/);
   const p=await create(390);
+  const pesos=process.env.GUEST_ARS_V161==='1'?require('../integral/pesos.cjs'):null;
   const button=name=>btn(p,name);
   const field=name=>p.locator('[name="'+name+'"]');
   const title=name=>p.getByRole('heading',{name,exact:true});
@@ -48,12 +49,18 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   };
   await p.goto(url);
   await button('Verificar código').waitFor();
+  if(pesos)assert.equal(await p.locator('[data-ars], [data-usd]').count(),0);
   const {code}=await armPost(command('code'));
   await p.getByLabel('Código de WhatsApp').fill(code);
   await button('Verificar código').click();
   await button('Comprar como invitado').waitFor();
   await p.getByText('20 códigos · 83 unidades').waitFor();
   await p.getByText('USD 205,00',{exact:true}).waitFor();
+  if(pesos){
+    await pesos.price(p.locator('aside[aria-label="Resumen"]'),20500);
+    await pesos.lines(p.locator('[data-sku]'),'Selección verificada de WhatsApp');
+    await capture(p,'24-whatsapp-ars');
+  }
   if(process.env.GUEST_QUICK_V160==='1'){
     const buscar=p.getByRole('searchbox',{name:'Buscar en la selección'});
     await buscar.fill('PROTEC11');
@@ -61,6 +68,7 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
     assert.equal(await p.locator('[data-sku]').count(),1);
     assert.equal(await p.locator('[data-sku]').getAttribute('data-sku'),'PROTEC11');
     await p.getByText('USD 205,00',{exact:true}).waitFor();
+    if(pesos)await pesos.price(p.locator('aside[aria-label="Resumen"]'),20500);
     await p.locator('[data-quick-progress]').filter({hasText:'Alcanzaste el mínimo'}).waitFor();
     await buscar.fill('');
     await p.locator('[data-sku]').nth(19).waitFor();
@@ -84,6 +92,7 @@ async function run({origin,pool,armPost,create,post,btn,capture}){
   await revisar(p,perfil);
   await p.getByText('20 códigos · 83 unidades',{exact:true}).waitFor();
   await p.getByText('USD 205,00',{exact:true}).waitFor();
+  if(pesos)await pesos.revision(p,'WhatsApp');
   assert.equal(await p.locator('main li').count(),20);
   assert(await button('Confirmar pedido').isDisabled());
   await field('accepted').check();

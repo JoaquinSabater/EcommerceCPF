@@ -1,10 +1,11 @@
 'use client';
 
-import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {ArrowLeft,ArrowRight,Check,ClipboardList,MapPin,PencilLine,Store,Truck} from 'lucide-react';
 import {guestInvalidFields,guestLimits,normalizeGuestProfile,type GuestProfile} from '@/lib/guestRegistration';
 import type {Progress} from './pendingRequest';
 import {useGuestCatalogs} from './useGuestCatalogs';
+import {Price,RateNotice} from './GuestMoney';
 import css from './guestCheckout.module.css';
 
 type Props={
@@ -38,9 +39,9 @@ const correct:Record<Field,string>={
   nombre:'Ingresá tu nombre.',apellido:'Ingresá tu apellido.',condicion_iva_id:'Elegí tu condición frente al IVA.',
   provincia_id:'Elegí una provincia.',zip:'Usá 4 dígitos o el código postal argentino de 8 caracteres.'
 };
-const messages:Record<string,string>={
+const messages:Record<string,ReactNode>={
   INVALID:'No pudimos verificar los datos. Revisá la ficha y los artículos del carrito.',
-  MINIMUM:'El mínimo para la primera compra es de USD 200 en mercadería. Volvé al carrito para completar el pedido.',
+  MINIMUM:<>El mínimo para la primera compra es de <Price cents={20000} inline short/> en mercadería. Volvé al carrito para completar el pedido.</>,
   ACCOUNT:'Necesitamos comprobar los datos de tu cuenta. Consultanos por WhatsApp antes de continuar.',
   LEGACY:'Hay un pedido anterior que debemos revisar. Consultanos por WhatsApp antes de volver a confirmar.',
   CHANGED:'Hay cambios en los datos o la selección. Revisá la ficha, los productos y los precios antes de confirmar.',
@@ -52,7 +53,6 @@ const messages:Record<string,string>={
   GONE:'La selección ya no está disponible. Volvé a abrirla desde el chat de origen.',
   LIMIT:'Alcanzaste el límite de intentos. Probá de nuevo más tarde.'
 };
-const money=(n:number)=>'USD '+(n/100).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2});
 const positive=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>0;
 function isReview(value:unknown):value is Review{
   const r=value as Partial<Review>|null;
@@ -78,7 +78,7 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
   const [attempted,setAttempted]=useState(false);
   const [review,setReview]=useState<Review|null>(null);
   const [accepted,accept]=useState(false);
-  const [notice,notify]=useState('');
+  const [notice,notify]=useState<ReactNode>('');
   const [uncertain,hold]=useState(false);
   const [busy,setBusy]=useState(false);
   const lock=useRef(false);
@@ -161,7 +161,7 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
     if(key==='condicion_iva_id')return review?.ivaLabel;
     return profile[key];
   }
-  function edit(message=''){
+  function edit(message:ReactNode=''){
     setReview(null);accept(false);notify(message);
   }
   async function run(action:Action){
@@ -254,17 +254,21 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
           <h2 id="guest-lines"><ClipboardList aria-hidden size={21}/>Artículos del pedido</h2>
           <p>{review.lines.length} {review.lines.length===1?'código':'códigos'} · {units} {units===1?'unidad':'unidades'}</p>
           <ul className={css.items}>
-            {review.lines.map(l=><li key={l.sku}>
+            {review.lines.map(l=><li key={l.sku} data-sku={l.sku}>
               <div><b>{l.title}</b><small>{l.sku}</small></div>
-              <div className={css.price}>{l.cantidad} × {money(l.unitCents)}<b>{money(l.cantidad*l.unitCents)}</b></div>
+              <div className={css.price}>
+                <span><Price cents={l.unitCents} prefix={l.cantidad+' × '}/></span>
+                <b><Price cents={l.cantidad*l.unitCents}/></b>
+              </div>
             </li>)}
           </ul>
         </section>
         </div>
         <aside className={css.panel} aria-label="Resumen del pedido">
-          <div className={css.total}><span>Mercadería</span><b>{money(review.totalCents)}</b></div>
-          <p>Mínimo de compra USD 200 en mercadería.</p>
-          {missing>0&&<div className={css.notice} role="alert">Te faltan {money(missing)} para llegar al mínimo. Volvé al carrito para agregar productos.</div>}
+          <div className={css.total}><span>Mercadería</span><b><Price cents={review.totalCents}/></b></div>
+          <RateNotice refreshKey={review.expires}/>
+          <p>Mínimo de compra <Price cents={review.minimumCents} inline short/> en mercadería.</p>
+          {missing>0&&<div className={css.notice} role="alert">Te faltan <Price cents={missing} inline/> para llegar al mínimo. Volvé al carrito para agregar productos.</div>}
           <div className={css.shipping}><Truck size={20} aria-hidden/>Envío a cotizar por separado</div>
           <p>El pedido quedará pendiente de validación por Administración y Ventas. En este paso no se cobra ni se reserva stock.</p>
           <label className={css.check}>
@@ -300,7 +304,8 @@ export default function GuestCheckout({request,onClose,onDone}:Props){
           </label>
           {attempted&&!addressConfirmed&&<small id="guest-check" className={css.invalid} role="alert">Confirmá el domicilio para continuar.</small>}
           <div className={css.rules}>
-            <b>Primera compra desde USD 200 en mercadería</b>
+            <b>Primera compra desde <Price cents={20000} inline short/> en mercadería</b>
+            <RateNotice refreshKey="profile"/>
             <p>El envío se cotiza aparte. En el siguiente paso vas a ver los precios y la disponibilidad actualizados.</p>
           </div>
           <button className={css.primary} type="submit" disabled={busy||!!catalogError||!provincias.length||!!profile.provincia_id&&!localidades.length}>{busy?'Revisando…':'Revisar pedido'}<ArrowRight size={18} aria-hidden/></button>

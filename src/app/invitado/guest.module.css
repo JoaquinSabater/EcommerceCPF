@@ -159,3 +159,18 @@
   .shop[data-fast=true] :global(.found) small{font-size:12px}
   .shop[data-paged=yes] aside:has([data-quick-progress]) :global(.rows){max-height:max(106px,calc(91dvh - 527px - env(safe-area-inset-bottom)))}
 }
+
+.shop :global(.fixedCart){--ars-ink:#b5e5d8}
+.shop :global(.fixedCart) b{max-width:48%;text-align:right}
+.shop :global(.fixedCart) b span{text-align:right}
+.shop :global(.total) b,.shop :global(.lineTotal){text-align:right;min-width:0}
+.shop :global(.row):has([data-usd]) :global(.lineTotal){max-width:41%}
+.shop :global(.row):has([data-usd]) :global(.desc) fieldset{min-width:0}
+.shop :global(.row):has([data-usd]) :global(.quantity) button{flex-shrink:1}
+.shop :global(.row):has([data-usd]) :global(.quantity) input{min-width:40px}
+.shop :global(.data) :global(.price){line-height:1.25}
+@media(max-width:380px){
+  .shop :global(.row):has([data-usd]) :global(.thumb){display:none}
+  .shop :global(.price):has([data-usd]){font-size:15px}
+  .shop:has([data-rate-notice]){padding-bottom:calc(150px + env(safe-area-inset-bottom))}
+}
