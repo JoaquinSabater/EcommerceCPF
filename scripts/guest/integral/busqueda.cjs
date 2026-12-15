@@ -116,6 +116,24 @@ module.exports=async({p,pool,origin,btn,shot})=>{
     return ms.sort((a,b)=>a-b);
   });
   console.log('MEDICIÓN · Chrome local, MySQL ficticio. Primera apertura con 24 tarjetas',first,'ms. 100 consultas HTTP sin espera de teclado, p50',Math.round(times[49]),'ms, p95',Math.round(times[94]),'ms.');
+  if(process.env.GUEST_CATALOG_V154==='1'){
+    const measures=await p.evaluate(async()=>{
+      const delays=[];
+      await Promise.all(Array.from({length:5},async(_,k)=>{
+        for(let i=0;i<20;i++){
+          const q=['funda A57','case A-57','protector de cámara A57','vidrio para pantalla A57','QALAB1617'][k];
+          const start=performance.now();
+          const res=await fetch('/api/invitado/productos',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({q})});
+          const data=await res.json();
+          if(!res.ok||data.products.length!==[4,4,2,1,1][k])throw Error('Cambió el resultado bajo carga');
+          delays.push(performance.now()-start);
+        }
+      }));
+      return delays.sort((a,b)=>a-b);
+    });
+    assert.equal(measures.length,100);
+    console.log('PASS · 100 búsquedas, 5 consultas concurrentes en Chrome local y MySQL. Respuestas consistentes. p50',Math.round(measures[49]),'ms, p95',Math.round(measures[94]),'ms.');
+  }
   const items=products.slice(0,20).map(({sku,step})=>({sku,cantidad:step}));
   await pool.execute('UPDATE ensayo_stock SET fisico=100 WHERE sku=?',['QALAB0008']);
   for(const width of [360,390]){
@@ -131,5 +149,32 @@ module.exports=async({p,pool,origin,btn,shot})=>{
     assert.equal(await p.locator('aside').evaluate(e=>e.scrollWidth<=e.clientWidth),true);
   }
   console.log('PASS · 20 SKU en 360 y 390 px. Acción visible al abrir y última línea accesible.');
+  if(process.env.GUEST_CATALOG_V154==='1'){
+    products[1].unit_cents=175;
+    await pool.execute('UPDATE articulos SET precio_venta=1.75 WHERE codigo_interno=?',['QALAB0002']);
+    await pool.execute('UPDATE ensayo_stock SET fisico=0 WHERE sku=?',['QALAB0003']);
+    await publish('14.0');
+    const ready=p.waitForResponse(r=>r.url().endsWith('/api/invitado/revisar')&&r.request().method()==='POST');
+    await btn('Revisar para confirmar').click();
+    const review=await ready;
+    assert.equal(review.status(),409);
+    assert.deepEqual((await review.json()).differences,[
+      {sku:'QALAB0002',kind:'price',unitCents:175},{sku:'QALAB0003',kind:'stock'}]);
+    const changedLine=panel.locator('.row').filter({hasText:'QALAB0002'});
+    await changedLine.getByText('Cambió el precio unitario.',{exact:true}).waitFor();
+    await changedLine.getByText('USD 1,75 c/u',{exact:true}).waitFor();
+    const emptyLine=panel.locator('.row').filter({hasText:'QALAB0003'});
+    await emptyLine.getByText(/La cantidad solicitada supera/).waitFor();
+    await emptyLine.getByText('No disponible',{exact:true}).waitFor();
+    assert(await btn('Revisar para confirmar').isDisabled());
+    assert.equal(await panel.locator('.row').count(),20);
+    assert.deepEqual(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('cpf.invitado.v1')).items),items);
+    assert.equal(await btn('Confirmar pedido').count(),0);
+    products[1].unit_cents=150;
+    await pool.execute('UPDATE articulos SET precio_venta=1.50 WHERE codigo_interno=?',['QALAB0002']);
+    await pool.execute('UPDATE ensayo_stock SET fisico=100 WHERE sku=?',['QALAB0003']);
+    await publish('15.0');
+    console.log('PASS · Carrito de invitados sin enlace. Cambio de precio y faltante simultáneos visibles por código, 20 renglones preservados y cierre bloqueado.');
+  }
   if(process.env.GUEST_GALLERY_V153==='1')await require('./galeria.cjs')({p,pool,origin,btn,shot});
 };

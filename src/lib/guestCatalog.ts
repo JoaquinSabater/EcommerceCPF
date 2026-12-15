@@ -130,7 +130,25 @@ export async function requireGuestLab(db:Pick<Pool,'execute'>) {
   }
 }
 
-export async function activeList(db:Pick<Pool,'execute'>, lock=false) {
+// Solo la búsqueda puede reutilizar la tabla ya validada. La huella se recalcula
+// sobre los bytes actuales en cada lectura y los cortes temporales se verifican
+// siempre. El cierre y la revisión de diferencias leen una tabla independiente.
+type PriceMap=ReadonlyMap<string,{cents:number;step:number}>;
+const lastPrices=new WeakMap<Pick<Pool,'execute'>,{tag:string;prices:PriceMap}>();
+
+function validatedPrices(raw:string):PriceMap {
+  const data:unknown=JSON.parse(raw);
+  if(!Array.isArray(data)||!data.length||data.length>10000)throw Error('Lista incompleta');
+  const prices=new Map<string,{cents:number;step:number}>();
+  for(const item of data) {
+    if(!item || !isGuestSku(item.sku)||prices.has(item.sku)|| ![1,10].includes(item.minimo) ||
+       !Number.isSafeInteger(item.centavos)||item.centavos<1||item.centavos>2147483647) throw Error('Lista inconsistente');
+    prices.set(item.sku,Object.freeze({cents:item.centavos,step:item.minimo}));
+  }
+  return prices;
+}
+
+export async function activeList(db:Pick<Pool,'execute'>, lock=false, reuse=false) {
   await requireGuestLab(db);
   const [rows]=await db.execute<RowDataPacket[]>(
     'SELECT archivo, estado, version, comprobada, cantidad, shaFilas, filasJson, vence, venceEn FROM carrito_invitado_lista_arm LIMIT 2'+(lock?' FOR SHARE':''));
@@ -142,14 +160,10 @@ export async function activeList(db:Pick<Pool,'execute'>, lock=false) {
     !Number.isSafeInteger(validAt)||validAt>now||now-validAt>=7200000 ||
     typeof row.filasJson!=='string'||row.filasJson.length>4194304||
     createHash('sha256').update(row.filasJson).digest('hex')!==row.shaFilas) throw Error('Lista no verificada');
-  const data:unknown=JSON.parse(row.filasJson);
-  if(!Array.isArray(data)||!data.length||data.length>10000||data.length!==Number(row.cantidad)) throw Error('Lista incompleta');
-  const prices=new Map<string,{cents:number;step:number}>();
-  for(const item of data) {
-    if(!item || !isGuestSku(item.sku)||prices.has(item.sku)|| ![1,10].includes(item.minimo) ||
-       !Number.isSafeInteger(item.centavos)||item.centavos<1||item.centavos>2147483647) throw Error('Lista inconsistente');
-    prices.set(item.sku,{cents:item.centavos,step:item.minimo});
-  }
+  const tag=row.archivo+'-'+row.version+'-'+row.shaFilas;
+  const cached=reuse&&!lock?lastPrices.get(db):undefined;
+  const prices=cached?.tag===tag?cached.prices:validatedPrices(row.filasJson);
+  if(prices.size!==Number(row.cantidad))throw Error('Lista incompleta');
   let until=validAt+7200000;
   for (const raw of [row.vence,row.venceEn]) {
     if (raw===null) continue;
@@ -157,5 +171,7 @@ export async function activeList(db:Pick<Pool,'execute'>, lock=false) {
     if (!Number.isSafeInteger(cutoff) || cutoff<=now) throw Error('Lista vencida');
     until=Math.min(until,cutoff);
   }
-  return {prices,tag:row.archivo+'-'+row.version+'-'+row.shaFilas,until};
+  if(reuse&&!lock&&cached?.tag!==tag)lastPrices.set(db,{tag,prices});
+  // No entregar una referencia modificable al mapa reutilizado.
+  return {prices:reuse&&!lock?Object.freeze({get:prices.get.bind(prices)}):prices,tag,until};
 }

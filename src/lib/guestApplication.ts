@@ -3,6 +3,7 @@ import {createHmac} from 'node:crypto';
 import {verifyAuth,isAdmin} from './auth';
 import {reviewGuest,confirmGuest,GuestIssue} from './guestOrder';
 import {db} from '@/data/mysql';
+import {guestDifferences} from './guestDifferences';
 
 const response=(status:number,data:unknown)=>Response.json(data,{status,headers:{
   'Cache-Control':'private, no-store, max-age=0','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex'
@@ -46,8 +47,39 @@ export async function handleGuest(req:NextRequest,checkout:boolean){
     const policy={key:createHmac('sha256',key).update('cpf/guest-checkout/v1:'+origin).digest(),
       first:minimum(process.env.GUEST_FIRST_MIN_CENTS),repeat:minimum(process.env.GUEST_REPEAT_MIN_CENTS)};
     if(policy.first!==20000 || policy.repeat!==0) throw new GuestIssue('CHECK');
-    return response(200,checkout?await confirmGuest(user.id,body,policy):
-      {...await reviewGuest(db,user.id,body,policy),canConfirm:process.env.GUEST_CART_CHECKOUT==='1'});
+    if(checkout)return response(200,await confirmGuest(user.id,body,policy));
+    const canConfirm=process.env.GUEST_CART_CHECKOUT==='1';
+    const compare=process.env.GUEST_CATALOG_V154==='1'&&body&&Object.hasOwn(body,'previousCents');
+    if(!compare)return response(200,{...await reviewGuest(db,user.id,body,policy),canConfirm});
+
+    // Presupuesto visto en la grilla. Se usa solo para comparar, nunca para
+    // calcular, firmar o confirmar un pedido. El cierre conserva su contrato.
+    const {previousCents,...selection}=body;
+    const valid=Array.isArray(previousCents)&&Array.isArray(selection.items)&&
+      previousCents.length===selection.items.length&&
+      previousCents.every(c=>Number.isSafeInteger(c)&&c>0&&c<=2147483647);
+    let result;
+    try {
+      // Prioridad al acuse anterior incluso si se agotó un artículo entretanto.
+      result=await reviewGuest(db,user.id,selection,policy);
+    } catch(reason) {
+      if(!valid||!(reason instanceof GuestIssue)||!['CHECK','CHANGED'].includes(reason.code))throw reason;
+      // La validación normal detiene el cierre al primer problema. Explicar
+      // todos los códigos afectados solo si siguen vigentes la cuenta y lista.
+      const lines=selection.items.map((l:{sku:string;cantidad:number},i:number)=>({...l,unitCents:previousCents[i]}));
+      const differences=await guestDifferences(db,user.id,lines).catch(()=>[]);
+      if(differences.length)return response(409,{code:'DIFFERENCES',differences});
+      throw reason;
+    }
+    if(!('orderId' in result)){
+      if(!valid)throw new GuestIssue('INVALID');
+      // Comparar con el mismo cálculo firmado, sin una segunda lectura ni
+      // posibilidad de mezclar ediciones de precios durante la revisión.
+      const differences=result.lines.flatMap((l,i)=>previousCents[i]===l.cents?[]:
+        [{sku:l.sku,kind:'price',unitCents:l.cents}]);
+      if(differences.length)return response(409,{code:'DIFFERENCES',differences});
+    }
+    return response(200,{...result,canConfirm});
   } catch(e) {
     if(e instanceof GuestIssue) return response(e.code==='ACCOUNT'?403:e.code==='INVALID'?400:409,{code:e.code,sku:e.sku});
     return response(503,{code:'UNAVAILABLE'});

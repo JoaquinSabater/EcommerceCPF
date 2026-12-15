@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Pool,RowDataPacket} from 'mysql2/promise';
 import {activeList,guestRows,isGuestSku,project,type GuestProduct} from './guestCatalog';
 import {catalogIndex} from './catalogIndex';
-import {buscar,type Query} from './catalogSearch';
+import {buscar,classify,type Query,type SearchItem} from './catalogSearch';
 
 type DB=Pick<Pool,'execute'>;
 type PageRequest=Query & {cursor?:string; seleccion:string[]};
@@ -25,18 +25,17 @@ export function parseSearch(input:unknown):PageRequest|null {
 export class StalePage extends Error {}
 const hash=(data:unknown)=>createHash('sha256').update(JSON.stringify(data)).digest('hex');
 
-// No se guarda el stock entre solicitudes. Ningún cálculo de existencias de SKU
-// ajenos al lote en pantalla salvo líneas ya elegidas por el propio visitante.
-export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
-  const list=await activeList(db);
-  const [rows]=await db.execute<RowDataPacket[]>(guestRows+' ORDER BY a.codigo_interno ASC LIMIT 10001',['']);
-  if(rows.length>10000)throw Error('Revisar volumen de catálogo');
-  const withSheets=process.env.GUEST_ERP_SHEETS==='1';
-  const withGallery=withSheets&&process.env.GUEST_GALLERY_V153==='1';
+// Una sola edición por conexión/pool. No se guardan consultas, selecciones,
+// permisos ni stock. Cualquier cambio de precio, texto, foto o visibilidad
+// invalida la proyección masiva. Cada consulta vuelve a verificar las fuentes.
+type List=Awaited<ReturnType<typeof activeList>>;
+function projectRows(rows:RowDataPacket[],list:List,priced:boolean,withSheets:boolean){
   const itemOf=new Map<string,number>();
   const index=new Map<string,GuestProduct>();
+  const seen=new Set<string>();
   for(const r of rows){
-    if(!isGuestSku(r.sku)||index.has(r.sku))throw Error('Identidad no unívoca');
+    if(!isGuestSku(r.sku)||seen.has(r.sku))throw Error('Identidad no unívoca');
+    seen.add(r.sku);
     const ref=list.prices.get(r.sku);
     if(!ref||ref.cents!==Number(r.unit_cents)||ref.step!==Number(r.step))continue;
     const product=project(r,priced);
@@ -46,22 +45,52 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
     }
   }
   const all=[...index.values()];
+  return {itemOf,index,all};
+}
+type Snapshot={
+  key:string; base:ReturnType<typeof projectRows>; edition:string; revision:string;
+  candidates:SearchItem[]; visible:Map<string,GuestProduct>; groups:string[];
+};
+const cache=new WeakMap<DB,Snapshot>();
+
+export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
+  const reuse=process.env.GUEST_CATALOG_V154==='1';
+  const list=await activeList(db,false,reuse);
+  const [rows]=await db.execute<RowDataPacket[]>(guestRows+' ORDER BY a.codigo_interno ASC LIMIT 10001',['']);
+  if(rows.length>10000)throw Error('Revisar volumen de catálogo');
+  const withSheets=process.env.GUEST_ERP_SHEETS==='1';
+  const withGallery=withSheets&&process.env.GUEST_GALLERY_V153==='1';
+  const key=reuse?hash([list.tag,priced,withSheets,withGallery,rows]):'';
+  const priorPage=reuse?cache.get(db):undefined;
+  const cached=priorPage?.key===key?priorPage:undefined;
+  const base=cached?.base??projectRows(rows,list,priced,withSheets);
+  const {itemOf,all}=base;
   const sheets=withSheets?await (await import('./guestSheets')).readSheets(db,itemOf.values(),
     withGallery?(await import('./guestImages')).guestImages:undefined):null;
   // Una única fuente de contenido. Al activar las fichas del ERP, el archivo de prueba
   // por código queda fuera de la búsqueda de invitados, aun si sigue configurado.
   const rules=sheets?null:catalogIndex();
-  const edition=sheets?[withGallery?'153':'152',sheets.edition,[...itemOf]]:rules!.edition;
-  const revision=hash(['151',list.tag,edition,priced,all]);
+  const edition=sheets?.edition??rules!.edition;
+  let snapshot=cached;
+  if(!snapshot||snapshot.edition!==edition){
+    const scope=sheets?[withGallery?'153':'152',edition,[...itemOf]]:edition;
+    const revision=hash(['151',list.tag,scope,priced,all]);
+    const visible=withGallery?new Map<string,GuestProduct>():base.index;
+    const candidates=all.map(p=>{
+      const sheet=sheets?.entries.get(itemOf.get(p.sku)!);
+      if(sheets&&!sheet)throw Error('Lectura incompleta de fichas');
+      if(withGallery)visible.set(p.sku,{...p,image:sheet?.image??null});
+      const item=sheet?{...p,commercial:sheet.commercial,synonyms:sheet.synonyms}:rules!.apply(p);
+      return reuse?{...item,kind:classify(item)}:item;
+    });
+    const groups=[...new Set(all.map(p=>p.category))];
+    snapshot={key,base,edition,revision,candidates,visible,groups};
+    if(reuse)cache.set(db,snapshot);
+  }
+  const {revision,candidates,visible:index,groups}=snapshot;
   const mark=hash([revision,query.q,query.tipo,query.marca,query.modelo,query.familia]);
   const [prior,last]=query.cursor?.split('.')??[];
   if(prior&&prior!==mark)throw new StalePage();
-  const candidates=all.map(p=>{
-    if(!sheets)return rules!.apply(p);
-    const sheet=sheets.entries.get(itemOf.get(p.sku)!)!;
-    if(withGallery)p.image=sheet.image??null;
-    return {...p,commercial:sheet.commercial,synonyms:sheet.synonyms};
-  });
   const {productos,aclaracion}=buscar(candidates,query);
   const start=last?productos.findIndex(p=>p.sku===last)+1:0;
   if(last&&!start)throw new StalePage();
@@ -87,11 +116,11 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
     for(const p of batch)if(stock.get(p.sku))found.push(index.get(p.sku)!);
   }
   await check(query.seleccion);
-  const picks=query.seleccion.flatMap(k=>stock.get(k)?[index.get(k)!]:[]);
-  const products=found.slice(0,pageSize);
+  const picks=query.seleccion.flatMap(k=>stock.get(k)?[{...index.get(k)!}]:[]);
+  const products=found.slice(0,pageSize).map(p=>({...p}));
   const next=found.length>pageSize?mark+'.'+products[pageSize-1].sku:null;
   if(Date.now()>=list.until)throw Error('Publicación vencida');
-  const result={revision,products,next,aclaracion,picks,groups:[...new Set(all.map(p=>p.category))]};
+  const result={revision,products,next,aclaracion,picks,groups:groups.slice()};
   if(!sheets||!withGallery)return result;
   // Solo el contenido de las tarjetas visibles, una vez por ítem en la página.
   // Los sinónimos y todas las referencias internas quedan en el servidor.

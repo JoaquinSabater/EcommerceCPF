@@ -2,6 +2,7 @@
 import {useState,useMemo,useEffect,useRef} from 'react';
 import {Check,ChevronRight,Expand,LockKeyhole,Minus,Package,Plus,Search,ShoppingBag,Trash2,X} from 'lucide-react';
 import type {GuestProduct} from '@/lib/guestCatalog';
+import type {GuestDifference} from '@/lib/guestDifferences';
 import GuestGallery from './GuestGallery';
 import {useGuestResults} from './useGuestResults';
 import styles from './guest.module.css';
@@ -60,7 +61,7 @@ const errors:Record<string,string>={
   INVALID:'Revisá los artículos y las cantidades. No pudimos validar el carrito.',
   OFF:'La confirmación no está disponible en este momento. Conservamos tu selección.'
 };
-export default function GuestShop({demo,smart=false}:{demo?:GuestProduct[];smart?:boolean}){
+export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestProduct[];smart?:boolean;compare?:boolean}){
   const key=demo?'cpf.demo.v1':'cpf.invitado.v1';
   const [legacy,products]=useState<GuestProduct[]>([]);
   const [legacyLoad,status]=useState<'loading'|'loaded'|'failed'>('loading');
@@ -77,6 +78,7 @@ export default function GuestShop({demo,smart=false}:{demo?:GuestProduct[];smart
   const [detail,inspect]=useState<{sku:string;opener:HTMLButtonElement}|null>(null);
   const [detailError,warnDetail]=useState('');
   const [notice,say]=useState('');
+  const [issues,report]=useState<GuestDifference[]>([]);
   const [busy,wait]=useState(false);
   const [logged,login]=useState(false);
   const [review,preview]=useState<Review|null>(null);
@@ -151,11 +153,11 @@ export default function GuestShop({demo,smart=false}:{demo?:GuestProduct[];smart
   const units=lines.reduce((sum,line)=>sum+line.cantidad,0);
   const missing=lines.some(l=>!byCode.has(l.sku));
   const wrongPack=advanced&&lines.some(l=>l.cantidad%(byCode.get(l.sku)?.step??1)!==0);
-  const cannotReview=missing||wrongPack;
+  const cannotReview=missing||wrongPack||(compare&&advanced&&load==='failed');
   const priced=lines.every(l=>byCode.get(l.sku)?.cents!==undefined);
   const amount=lines.reduce((sum,l)=>sum+l.cantidad*(byCode.get(l.sku)?.cents??0),0);
-  function save(next:Cart) {
-    store(next);
+  function save(next:Cart,edited?:string) {
+    report(prior=>edited?prior.filter(d=>d.sku!==edited):[]);store(next);
     try{
       if(next.items.length) sessionStorage.setItem(key,JSON.stringify(next));
       else sessionStorage.removeItem(key);
@@ -178,7 +180,7 @@ export default function GuestShop({demo,smart=false}:{demo?:GuestProduct[];smart
     if(cantidad) items=items.length===lines.length?[...items,{sku,cantidad}]:lines.map(l=>l.sku===sku?{sku,cantidad}:l);
     if(items.length>250){invalid('El carrito admite hasta 250 artículos distintos.');return}
     if(advanced)setUndo(lines);
-    say('');done(null);save({...fresh(),items});
+    say('');done(null);save({...fresh(),items},sku);
   }
   async function submit(action:'revisar'|'confirmar',simLogin=false) {
     // Al recuperar un envío, la revisión autenticada puede llegar antes del catálogo.
@@ -189,7 +191,7 @@ export default function GuestShop({demo,smart=false}:{demo?:GuestProduct[];smart
     }
     const confirm=action==='confirmar';
     if(confirm && (!review || !review.canConfirm || review.totalCents<review.minimumCents))return;
-    locked.current=true;setUndo(null);wait(true);say('');open(true);
+    locked.current=true;setUndo(null);wait(true);report([]);say('');open(true);
     try{
       if(demo){
         if(!logged&&!simLogin){login(true);return}
@@ -199,7 +201,9 @@ export default function GuestShop({demo,smart=false}:{demo?:GuestProduct[];smart
         }),totalCents:amount,minimumCents:0,expires:Date.now()+900000,proof:'',canConfirm:true});
         return;
       }
-      const body={cartId:cart.cartId,items:lines,...(confirm&&review?{proof:review.proof,expires:review.expires}:{})};
+      const previous=compare&&advanced&&!confirm&&!recheck&&!uncertain&&priced
+        ?{previousCents:lines.map(l=>byCode.get(l.sku)!.cents)}:{};
+      const body={cartId:cart.cartId,items:lines,...previous,...(confirm&&review?{proof:review.proof,expires:review.expires}:{})};
       if(confirm) {
         try{sessionStorage.setItem(key+'.pending',cart.cartId)}
         catch{say('Para poder recuperar tu pedido, habilitá el almacenamiento de esta pestaña.');return}
@@ -219,6 +223,14 @@ export default function GuestShop({demo,smart=false}:{demo?:GuestProduct[];smart
       const data=await res.json();
       if(!res.ok){
         if(res.status>=500 && confirm)throw Error();
+        if(compare&&!confirm&&!recheck&&!uncertain&&data.code==='DIFFERENCES'&&Array.isArray(data.differences)){
+          preview(null);report(data.differences);
+          const count=new Set(data.differences.map((d:GuestDifference)=>d.sku)).size;
+          say((count===1?'Hay un artículo con cambios.':'Hay '+count+' artículos con cambios.')+
+            ' Revisá las líneas marcadas. Conservamos tu selección.');
+          reload(n=>n+1);
+          return;
+        }
         const definitivelyRejected=res.status===409&&['EXPIRED','MINIMUM','CHANGED','CHECK'].includes(data.code);
         if(data.code==='USED'){hold(false);setRecheck(true);preview(null)}
         else if(definitivelyRejected || (!uncertain&&!recheck)){
@@ -278,7 +290,7 @@ export default function GuestShop({demo,smart=false}:{demo?:GuestProduct[];smart
   },[]);
   const refreshing=advanced&&load==='loading';
   const frozen=busy||!!review||uncertain||recheck||refreshing;
-  const priceSummary=review?money(review.totalCents):advanced&&cannotReview?'A verificar':priced?money(amount):'Al ingresar';
+  const priceSummary=review?money(review.totalCents):advanced&&(cannotReview||(issues.length>0&&refreshing))?'A verificar':priced?money(amount):'Al ingresar';
   const count=units.toLocaleString('es-AR')+(units===1?' unidad':' unidades');
   return <main className={styles.shop} data-paged={advanced?'yes':'no'}>
     {demo&&<div className="demo">Demostración · Datos de prueba · Sin conexión a la tienda</div>}
@@ -340,10 +352,18 @@ export default function GuestShop({demo,smart=false}:{demo?:GuestProduct[];smart
           <div className="summary" aria-live="polite">{lines.length} {lines.length===1?'artículo':'artículos'} · {count}</div>
           <div className="rows" tabIndex={advanced?0:undefined} aria-label="Artículos elegidos">{lines.map(l=>{
             const p=byCode.get(l.sku), q=review?.lines.find(row=>row.sku===l.sku);
+            const changes=q?[]:issues.filter(d=>d.sku===l.sku);
+            const refreshLine=changes.length>0&&load!=='loaded';
             return <div className="row" key={l.sku}><div className="thumb"><Photo product={q&&q.description!==p?.description?undefined:p}/></div>
               <div className="desc"><b>{q?.description??p?.description??l.sku}</b>{(q||p)&&<small>{l.sku}</small>}
-                {q?<small>{q.cantidad} × {money(q.cents)}</small>:p?<>{p.cents!==undefined&&<small>{money(p.cents)} c/u</small>}<fieldset disabled={frozen}>{stepper(p,l.cantidad)}</fieldset></>:<small>{load==='loading'?'Cargando…':'No disponible'}</small>}</div>
-              <div className="lineTotal">{q?money(q.subtotal):p?.cents!==undefined&&l.cantidad%p.step===0?money(l.cantidad*p.cents):''}
+                {changes.map(d=>
+                  <small className="notice" key={d.kind}>
+                    {d.kind==='price'?'Cambió el precio unitario.':
+                      d.kind==='stock'?'La cantidad solicitada supera la disponible.':
+                      d.kind==='step'?'Ahora se vende de a '+d.step+'.':'No disponible para este pedido.'}
+                  </small>)}
+                {refreshLine?<small>{load==='failed'?'A verificar':'Actualizando…'}</small>:q?<small>{q.cantidad} × {money(q.cents)}</small>:p?<>{p.cents!==undefined&&<small>{money(p.cents)} c/u</small>}<fieldset disabled={frozen}>{stepper(p,l.cantidad)}</fieldset></>:<small>{load==='loading'?'Cargando…':'No disponible'}</small>}</div>
+              <div className="lineTotal">{refreshLine?'':q?money(q.subtotal):p?.cents!==undefined&&l.cantidad%p.step===0?money(l.cantidad*p.cents):''}
                 {!review&&<button aria-label={'Quitar '+l.sku} disabled={frozen} onClick={()=>change(l.sku,0)}><Trash2 size={17}/></button>}</div>
             </div>;
           })}</div>

@@ -143,7 +143,7 @@ export function createCartReader(db: Pick<Pool, 'execute'>) {
       ? { subject: subject(id), role: 'cliente', enabled: true } : null;
   }
 
-  async function loadCatalog(account: CartLinkAccount, skus: readonly string[], publicOnly = false) {
+  async function readRows(account: CartLinkAccount, skus: readonly string[], publicOnly: boolean, includeEmpty: boolean) {
     const target = clientId(account?.subject);
     if (!target || account?.role !== 'cliente' || account.enabled !== true ||
         !Array.isArray(skus) || !skus.length || skus.length > 20 || !skus.every(sku) ||
@@ -175,22 +175,53 @@ export function createCartReader(db: Pick<Pool, 'execute'>) {
          AND (${publicOnly ? '0' : 'c.contenidoEspecial'} = 1 OR NOT EXISTS (
            SELECT 1 FROM item_detalle d WHERE d.item_id = i.id AND COALESCE(d.contenido_especial, 0) <> 0))
          AND a.codigo_interno IN (${requested.map(() => '?').join(',')})
-       HAVING stock_real > 0`, [target, ...requested]);
+       ${includeEmpty ? '' : 'HAVING stock_real > 0'}`, [target, ...requested]);
+    return {rows, requested};
+  }
+
+  async function loadCatalog(account: CartLinkAccount, skus: readonly string[], publicOnly = false) {
+    const {rows, requested}=await readRows(account,skus,publicOnly,false);
     if (rows.length !== requested.length) return invalidCatalog();
     const remaining = new Set(requested);
     const catalog = rows.map(row => {
+      if (!remaining.delete(row.codigo_interno)) return invalidCatalog();
+      return projectArticle(row,publicOnly,false) ?? invalidCatalog();
+    });
+    // IN no preserva el orden de la selección. La verificación anterior
+    // asegura que hay exactamente una ficha por cada código solicitado.
+    const byCode = new Map(catalog.map(article => [article.codigo_interno, article]));
+    return requested.map(code => byCode.get(code)!);
+  }
+
+  // Para la revisión previa interesa identificar todas las líneas a resolver. No
+  // aceptar como vendible una fila ausente, repetida o con reglas no aplicables.
+  // El cierre mantiene su consulta estricta, incluido HAVING stock_real > 0.
+  async function publicStatus(account: CartLinkAccount, skus: readonly string[]) {
+    const {rows,requested}=await readRows(account,skus,true,true);
+    const indexed=new Map<string,RowDataPacket|null>();
+    for(const row of rows) {
+      const key=row.codigo_interno;
+      indexed.set(key,indexed.has(key)?null:row);
+    }
+    return requested.map(code=>{
+      const row=indexed.get(code);
+      return row ? projectArticle(row,true,true) : null;
+    });
+  }
+
+  function projectArticle(row: RowDataPacket, publicOnly:boolean, includeEmpty:boolean) {
       const item_id = integer(row.item_id), subcategoria_id = integer(row.subcategoria_id);
       const stock_real = integer(row.stock_real), de_a_10 = integer(row.de_a_10);
       const { codigo_interno, modelo, item_nombre } = row;
-      if (!sku(codigo_interno) || !remaining.delete(codigo_interno) || !positive(item_id) || !positive(subcategoria_id) ||
+      if (!sku(codigo_interno) || !positive(item_id) || !positive(subcategoria_id) ||
           !['string', 'number'].includes(typeof row.precio_venta) ||
-          !positive(stock_real) || ![0, 1].includes(de_a_10) ||
+          !(includeEmpty ? Number.isSafeInteger(stock_real) : positive(stock_real)) || ![0, 1].includes(de_a_10) ||
           typeof modelo !== 'string' || !modelo.trim() || typeof item_nombre !== 'string' || !item_nombre.trim() ||
-          hasBenefit(row, subcategoria_id, item_nombre)) return invalidCatalog();
+          hasBenefit(row, subcategoria_id, item_nombre)) return null;
       const match = /^(\d+)(?:\.(\d{1,2})0*)?$/.exec(String(row.precio_venta));
-      if (!match) return invalidCatalog();
+      if (!match) return null;
       const cents = Number(match[1] + (match[2] || '').padEnd(2, '0'));
-      if (!positive(cents) || Math.round((cents / 100) * 100) !== cents) return invalidCatalog();
+      if (!positive(cents) || Math.round((cents / 100) * 100) !== cents) return null;
       const photo = row.catalog_photo;
       const image = typeof photo === 'string' && photo.length <= 250 &&
         /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*(?:\.(?:jpg|jpeg|webp|png))?$/i.test(photo)
@@ -202,12 +233,7 @@ export function createCartReader(db: Pick<Pool, 'execute'>) {
       return { ...image, ...guestFields, enabled: true, authorized: true, currency: 'USD' as const, codigo_interno, modelo,
         item_nombre, precio_venta: cents / 100, stock_real, item_id, subcategoria_id,
         de_a_10: de_a_10 as 0 | 1 };
-    });
-    // IN no preserva el orden de la selección. La verificación anterior
-    // asegura que hay exactamente una ficha por cada código solicitado.
-    const byCode = new Map(catalog.map(article => [article.codigo_interno, article]));
-    return requested.map(code => byCode.get(code)!);
   }
 
-  return { currentFor, loadAccount, loadCatalog };
+  return { currentFor, loadAccount, loadCatalog, publicStatus };
 }
