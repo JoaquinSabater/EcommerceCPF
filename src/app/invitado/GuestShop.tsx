@@ -37,10 +37,14 @@ function Quantity({qty,step,label,set}:{qty:number;step:number;label:string;set:
   const apply=(n:number)=>{edit(null);set(n)};
   return <div className="quantity">
     <button aria-label={'Restar '+label} onClick={()=>apply(qty-step)}>{qty===step?<Trash2 size={16}/>:<Minus size={16}/>}</button>
-    <input aria-label={'Cantidad de '+label} type="text" inputMode="numeric" maxLength={4} value={draft??String(qty)}
-      onFocus={e=>e.currentTarget.select()} onChange={e=>edit(e.target.value.replace(/\D/g,''))}
+    <input aria-label={'Cantidad de '+label} type="text" inputMode="numeric" value={draft??String(qty)}
+      onFocus={e=>e.currentTarget.select()} onChange={e=>edit(e.target.value)}
       onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur()}}
-      onBlur={()=>{if(draft!==null) apply(draft===''?qty:Number(draft))}}/>
+      onBlur={()=>{
+        if (draft===null || draft==='') { edit(null); return; }
+        // No transformar signos, decimales o pegados largos en otra cantidad válida.
+        apply(/^\d{1,4}$/.test(draft) ? Number(draft) : NaN);
+      }}/>
     <button aria-label={'Sumar '+label} disabled={qty+step>9999} onClick={()=>apply(qty+step)}><Plus size={17}/></button>
   </div>;
 }
@@ -138,15 +142,18 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
     if(locked.current||uncertain||recheck||!cart||review) return;
     const step=byCode.get(sku)?.step??1;
     if(!Number.isInteger(cantidad)||cantidad<0||cantidad>9999||cantidad%step!==0){
-      say('Usá múltiplos de '+step+' hasta 9.999 unidades.');open(true);return;
+      say('Usá números enteros en múltiplos de '+step+' hasta 9999 unidades.');open(true);return;
     }
+    if (lines.find(l=>l.sku===sku)?.cantidad===cantidad) { say(''); return; }
     let items=lines.filter(l=>l.sku!==sku);
     if(cantidad) items=items.length===lines.length?[...items,{sku,cantidad}]:lines.map(l=>l.sku===sku?{sku,cantidad}:l);
     if(items.length>250){say('El carrito admite hasta 250 artículos distintos.');open(true);return}
     say('');done(null);save({...fresh(),items});
   }
   async function submit(action:'revisar'|'confirmar',simLogin=false) {
-    if(!cart||!units||locked.current||(!uncertain&&!recheck&&missing))return;
+    // Al recuperar un envío, la revisión autenticada puede llegar antes del catálogo.
+    // La confirmación siempre exige esa revisión y revalida todas las líneas en servidor.
+    if(!cart||!units||locked.current||(action==='revisar'&&!recheck&&missing))return;
     if(cart.until<=Date.now()&&!uncertain&&!recheck){
       preview(null);save(fresh());say('La selección de esta pestaña venció a las 24 horas.');return;
     }
@@ -288,7 +295,7 @@ export default function GuestShop({demo}:{demo?:GuestProduct[]}){
                 {!review&&<button aria-label={'Quitar '+l.sku} disabled={frozen} onClick={()=>change(l.sku,0)}><Trash2 size={17}/></button>}</div>
             </div>;
           })}</div>
-          {missing&&load==='loaded'&&<p role="alert">Quitá los artículos que ya no están disponibles para continuar.</p>}
+          {missing&&!review&&!recheck&&load==='loaded'&&<p role="alert">Quitá los artículos que ya no están disponibles para continuar.</p>}
           <div className="total"><span>Subtotal</span><b>{priceSummary}</b></div>
           {recheck?<button disabled={busy} className="action" onClick={()=>submit('revisar')}>Verificar envío anterior</button>:review?<><p>Precios con IVA incluido. Envío aparte. Confirmar envía un pedido preliminar y no genera un cobro.</p>
             {review.minimumCents>review.totalCents&&<p className="notice">Te faltan {money(review.minimumCents-review.totalCents)} para el mínimo de {money(review.minimumCents)}.</p>}

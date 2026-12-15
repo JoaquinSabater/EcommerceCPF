@@ -1,0 +1,56 @@
+'use strict';
+// 1.0 · 14/12/2026 · Tienda de prueba desechable, HTTPS local, sesión y datos sintéticos.
+const path=require('node:path'),fs=require('node:fs'),{spawnSync}=require('node:child_process');
+const {createHash}=require('node:crypto'),assert=require('node:assert/strict');
+const source=path.resolve(__dirname,'../../..');
+if (!process.env.MYSQL_TEST_HOME && !process.argv.includes('--compilar')) throw Error('Falta MYSQL_TEST_HOME');
+if (fs.readdirSync(source).some(f=>f.startsWith('.env'))) throw Error('Usar un clon de ensayo limpio, sin archivos .env');
+process.umask(0o077);
+const tmp=fs.mkdtempSync(path.join(__dirname,'prueba-'));
+const app=path.join(tmp,'tienda');
+const env={PATH:process.env.PATH,HOME:tmp,TMPDIR:tmp,LANG:'C',TZ:'UTC',NODE_ENV:'production',NEXT_TELEMETRY_DISABLED:'1',CI:'true',
+  NEXT_PUBLIC_CART_PILOT:'0',NEXT_PUBLIC_GUEST_CART:'1',GUEST_CART_ENABLED:'1',GUEST_SHOW_PRICES:'1',
+  GUEST_LIST_FILE_ID:'lista-sintetica',GUEST_CART_CHECKOUT:'1',GUEST_FIRST_MIN_CENTS:'20000',GUEST_REPEAT_MIN_CENTS:'0'};
+function safeCopy(src,dst){
+  const st=fs.lstatSync(src);
+  if(st.isSymbolicLink()||path.basename(src).startsWith('.env'))throw Error('Archivo de configuración o enlace inesperado');
+  if(st.isDirectory()){fs.mkdirSync(dst);for(const file of fs.readdirSync(src))safeCopy(path.join(src,file),path.join(dst,file));return}
+  assert(st.isFile());
+  if(src===path.join(source,'src/data/mysql.ts')){
+    fs.writeFileSync(dst,"import type {Pool} from 'mysql2/promise';\nexport const db=new Proxy({} as Pool,{get(_target,key){const pool=(globalThis as typeof globalThis & {cpfLocalPool?:Pool}).cpfLocalPool;if(!pool)throw Error('Sin base de ensayo');const value=Reflect.get(pool,key);return typeof value==='function'?value.bind(pool):value}});\n");
+  }else fs.copyFileSync(src,dst);
+}
+try{
+  assert.equal(fs.realpathSync(__dirname),__dirname);
+  fs.mkdirSync(app);
+  const copy=['src','public','package.json','tsconfig.json','middleware.ts','next.config.ts','postcss.config.mjs','pnpm-lock.yaml'];
+  for(const name of copy)safeCopy(path.join(source,name),path.join(app,name));
+  fs.symlinkSync(fs.realpathSync(path.join(source,'node_modules')),path.join(app,'node_modules'),'dir');
+  const digest=createHash('sha256');
+  function audit(file){
+    const target=path.join(app,file);
+    if(fs.statSync(target).isDirectory()){for(const kid of fs.readdirSync(target).sort())audit(path.join(file,kid));return}
+    if(file==='src/data/mysql.ts')return;
+    const bytes=fs.readFileSync(target);
+    assert(bytes.equals(fs.readFileSync(path.join(source,file))));
+    digest.update(file).update('\0').update(bytes);
+  }
+  for(const name of copy)audit(name);
+  console.log('Copia cotejada salvo adaptador MySQL · SHA256',digest.digest('hex'));
+  const built=spawnSync(process.execPath,['node_modules/next/dist/bin/next','build'],{cwd:app,timeout:160000,maxBuffer:10e6,encoding:'utf8',
+    env:{...env,NEXT_FONT_GOOGLE_MOCKED_RESPONSES:path.join(__dirname,'fuentes.cjs'),NODE_OPTIONS:'--require='+path.join(__dirname,'aislar.cjs')}});
+  if(built.status!==0){console.error((built.stdout+'\n'+built.stderr).slice(-1200));throw Error('Falló la compilación aislada')}
+  console.log('PASS · Next compilada en carpeta temporal sin .env ni conexión a la red.');
+  if(!process.argv.includes('--compilar')){
+    const cert=spawnSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1','-keyout','tls.key','-out','tls.crt'],
+      {cwd:tmp,env,timeout:10000,stdio:'ignore'});
+    if(cert.status!==0)throw Error('No se pudo preparar HTTPS local');
+    const modules=fs.realpathSync(path.join(source,'node_modules'));
+    const paths=[path.join(modules,'.pnpm/node_modules'),modules,process.env.NODE_PATH].filter(Boolean);
+    const run=spawnSync('python3',[path.join(__dirname,'motor.py'),tmp],{cwd:tmp,env:{...env,MYSQL_TEST_HOME:path.resolve(process.env.MYSQL_TEST_HOME),CHROME_TEST_PATH:process.env.CHROME_TEST_PATH,NODE_PATH:paths.join(path.delimiter)},stdio:'inherit'});
+    process.exitCode=run.status??1;
+  }
+} finally {
+  if(path.dirname(tmp)===__dirname && path.basename(tmp).startsWith('prueba-') && fs.realpathSync(tmp)===tmp)
+    fs.rmSync(tmp,{recursive:true,force:true});
+}
