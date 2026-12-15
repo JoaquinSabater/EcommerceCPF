@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import { CartProvider } from "@/components/CartContext";
+import CartPilotProvider from "@/components/CartPilotProvider";
 import ChatFloatingButton from "@/components/ChatBot/ChatFloatingButton";
 import RouteGuard from '@/components/RouteGuard';
 import { Suspense } from 'react';
@@ -48,10 +48,10 @@ export default function RootLayout({
       <body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
         <Suspense fallback={<RouteGuardLoading />}>
           <RouteGuard>
-            <CartProvider>
+            <CartPilotProvider>
               {children}
               {/* <ChatFloatingButton /> */}
-            </CartProvider>
+            </CartPilotProvider>
           </RouteGuard>
         </Suspense>
       </body>

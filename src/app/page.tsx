@@ -1,17 +1,16 @@
 'use client';
 
-import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from '@/hooks/useAuth'; // ✅ AGREGAR IMPORT
 import { LoginResponse } from '@/types/types';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { EyeIcon, EyeSlashIcon, ExclamationTriangleIcon} from '@heroicons/react/24/outline';
 import { confirmDialog } from '@/lib/swal';
+import { captureReference, destinationAfterLogin, forgetReference, reviewPath, verifiedClient } from '@/components/cartReference';
 export const dynamic = 'force-dynamic';
 
 export default function LoginPage() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const { login } = useAuth(); // ✅ USAR EL HOOK
   const [cuil, setCuil] = useState("");
   const [password, setPassword] = useState("");
@@ -19,27 +18,48 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [clienteDeshabilitado, setClienteDeshabilitado] = useState(false);
-  const [isRedirectingWithToken, setIsRedirectingWithToken] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState('');
+  const params = useSearchParams();
+  const guestEnabled = process.env.NEXT_PUBLIC_GUEST_CART === '1' && !params.has('token') && !reviewNotice;
+  const fromGuest = guestEnabled && params.getAll('desde').length === 1 && params.get('desde') === 'invitado';
+  const setupPath = fromGuest ? '/auth/set-password?desde=invitado' : '/auth/set-password';
 
   useEffect(() => {
-    const token = searchParams.get('token');
-    if (!token) return;
-
-    setIsRedirectingWithToken(true);
-    router.replace(`/public?token=${encodeURIComponent(token)}`);
-  }, [router, searchParams]);
-
-  if (isRedirectingWithToken) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-600 mx-auto mb-4"></div>
-          <h2 className="text-xl font-semibold text-gray-800 mb-2">Validando acceso...</h2>
-          <p className="text-gray-600">Redirigiendo al modo especial</p>
-        </div>
-      </div>
-    );
-  }
+    if (process.env.NEXT_PUBLIC_CART_PILOT !== '1') return;
+    let check: AbortController | undefined;
+    async function capture() {
+      const hash = window.location.hash;
+      if (!hash.startsWith('#pedido=')) return;
+      check?.abort();
+      const request = new AbortController();
+      check = request;
+      try {
+        window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+        if (new URLSearchParams(window.location.search).has('token')) {
+          forgetReference(window.sessionStorage);
+          return;
+        }
+        if (!captureReference(window.sessionStorage, hash)) {
+          setReviewNotice('El enlace no está completo. Pedí uno nuevo por WhatsApp.');
+          return;
+        }
+        setReviewNotice('Iniciá sesión con la cuenta destinataria para revisar la propuesta de WhatsApp.');
+        const scope = await verifiedClient(request.signal);
+        if (!request.signal.aborted && scope) window.location.replace(reviewPath);
+      } catch {
+        if (!request.signal.aborted) setReviewNotice('No pudimos abrir la propuesta. Iniciá sesión y volvé a abrir el enlace.');
+      }
+    }
+    // El fragmento se borra una sola vez incluso bajo Strict Mode.
+    let active = true;
+    queueMicrotask(() => { if (active) void capture(); });
+    window.addEventListener('hashchange', capture);
+    return () => {
+      active = false;
+      check?.abort();
+      window.removeEventListener('hashchange', capture);
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,7 +102,7 @@ export default function LoginPage() {
           if (wantsToSetPassword) {
             // ✅ DAR TIEMPO PARA COOKIES Y REDIRIGIR
             setTimeout(() => {
-              window.location.href = '/auth/set-password';
+              window.location.href = setupPath;
             }, 200);
             return;
           }
@@ -90,7 +110,14 @@ export default function LoginPage() {
         
         // ✅ DAR TIEMPO PARA COOKIES Y REDIRIGIR CON RECARGA COMPLETA
         setTimeout(() => {
-          window.location.href = '/public';
+          let destination = '/public';
+          if (process.env.NEXT_PUBLIC_CART_PILOT === '1') {
+            try { destination = destinationAfterLogin(window.sessionStorage); } catch { /* ingreso normal */ }
+          }
+          // Los pedidos de WhatsApp conservan prioridad. Nunca usar una URL
+          // enviada por el navegador como destino de inicio de sesión.
+          window.location.href = fromGuest && destination !== reviewPath
+            ? '/invitado?revisar=1' : destination;
         }, 200);
         
       } else {
@@ -118,9 +145,13 @@ export default function LoginPage() {
           </div>
           <h2 className="text-2xl font-bold text-gray-900 mb-4">Cuenta no habilitada</h2>
           <p className="text-gray-600 mb-6">
-            Tu cuenta aún no está habilitada para usar el carrito de compras. 
-            Por favor, contacta a tu vendedor para solicitar la activación.
+            {guestEnabled
+              ? 'Podés seguir armando el carrito. Para confirmar el pedido, solicitá la habilitación por WhatsApp.'
+              : 'Tu cuenta aún no está habilitada para usar el carrito de compras. Por favor, contacta a tu vendedor para solicitar la activación.'}
           </p>
+          {guestEnabled && <a className="mb-4 block font-semibold text-orange-800 underline" href="/invitado">
+            {fromGuest ? 'Volver a mi carrito' : 'Armar carrito como invitado'}
+          </a>}
           <button 
             onClick={() => {
               setClienteDeshabilitado(false);
@@ -143,8 +174,10 @@ export default function LoginPage() {
         onSubmit={handleSubmit}
         className="bg-white p-8 rounded shadow-md flex flex-col gap-4 w-full max-w-sm"
       >
-        <h1 className="text-2xl font-bold mb-4 text-center">Iniciar sesión</h1>
+        <h1 className="text-2xl font-bold text-center">{fromGuest ? 'Ingresá para revisar tu pedido' : 'Iniciar sesión'}</h1>
         
+        {reviewNotice && <p role="status" className="text-sm text-slate-700">{reviewNotice}</p>}
+
         {/* Campo CUIL */}
         <input
           type="text"
@@ -179,8 +212,14 @@ export default function LoginPage() {
         </div>
 
         <div className="text-xs text-gray-600 text-center">
-          💡 Solo clientes habilitados pueden acceder al carrito
+          {guestEnabled
+            ? 'Podés armar tu carrito sin iniciar sesión. Solo necesitás una cuenta habilitada para confirmar el pedido.'
+            : 'Solo clientes habilitados pueden acceder al carrito'}
         </div>
+
+        {fromGuest && <p className="text-center text-sm text-gray-700">
+          ¿Todavía no tenés cuenta? Pedí el alta por WhatsApp. Conservá esta pestaña abierta para retomar tu carrito.
+        </p>}
 
         {error && (
           <div className="text-red-600 text-sm text-center">{error}</div>
@@ -194,6 +233,13 @@ export default function LoginPage() {
           {loading ? 'Verificando...' : 'Entrar'}
         </button>
 
+        {guestEnabled && <a
+          href="/invitado"
+          className="rounded border border-orange-700 px-3 py-2 text-center font-semibold text-orange-800 hover:bg-orange-50"
+        >
+          {fromGuest ? 'Volver a mi carrito' : 'Armar carrito como invitado'}
+        </a>}
+
         {/* Enlaces */}
         <div className="flex flex-col gap-2 text-sm text-center">
           <Link 
@@ -203,7 +249,7 @@ export default function LoginPage() {
             ¿Olvidaste tu contraseña?
           </Link>
           <Link 
-            href="/auth/set-password" 
+            href={setupPath}
             className="text-blue-600 hover:text-blue-700 hover:underline"
           >
             Configurar contraseña

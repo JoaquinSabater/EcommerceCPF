@@ -2,16 +2,49 @@
 
 import { useAuth } from '@/hooks/useAuth';
 import { useProspectoMode } from '@/hooks/useProspectoMode';
-import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useMemo } from 'react';
+import ProspectAccess from './ProspectAccess';
+import { currentVisit } from './visitSession';
+import { destinationAfterLogin, reviewPath } from './cartReference';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useEffect, useMemo, useState } from 'react';
 
 interface RouteGuardProps {
   children: React.ReactNode;
 }
 
 export default function RouteGuard({ children }: RouteGuardProps) {
+  const path = usePathname();
+  const token = useSearchParams().get('token');
+  const guest = process.env.NEXT_PUBLIC_GUEST_CART === '1';
+  // Un solo responsable por acceso. Los enlaces de contraseña y stock tienen su propio circuito.
+  if (path === '/prospecto-order') return <>{children}</>;
+  if (token !== null && (path === '/' || path === '/public' || path.startsWith('/public/') ||
+      (guest && path === '/invitado'))) {
+    return <ProspectAccess key={token} token={token} />;
+  }
+  if (guest && path === '/invitado') return <GuestEntry>{children}</GuestEntry>;
+  return <CheckedRoute>{children}</CheckedRoute>;
+}
+
+// El servidor no recibe el fragmento de una propuesta de WhatsApp.
+function openLinkedOrder() {
+  if (process.env.NEXT_PUBLIC_CART_PILOT !== '1' || !window.location.hash.startsWith('#pedido=')) return false;
+  window.location.replace('/' + window.location.hash);
+  return true;
+}
+
+function GuestEntry({ children }: RouteGuardProps) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!openLinkedOrder()) setReady(true);
+  }, []);
+  if (!ready) return <p role="status" className="p-6 text-center">Abriendo la tienda…</p>;
+  return <>{children}</>;
+}
+
+function CheckedRoute({children}: RouteGuardProps) {
   const { user, loading } = useAuth();
-  const { isProspectoMode, isChatbotMode, prospectoData, isValidatingToken } = useProspectoMode(); // ✅ AGREGADO isChatbotMode
+  const { isProspectoMode, isChatbotMode, prospectoData, needsNewLink } = useProspectoMode();
   const pathname = usePathname();
   const router = useRouter();
   
@@ -35,40 +68,60 @@ export default function RouteGuard({ children }: RouteGuardProps) {
     [user, isProspectoMode, isChatbotMode, prospectoData]
   );
   
-  const isLoading = useMemo(() => 
-    loading || isValidatingToken, 
-    [loading, isValidatingToken]
-  );
-  
+  const refreshVisit = !user && needsNewLink && (pathname === '/public' || pathname.startsWith('/public/'));
+
   useEffect(() => {
-    if (isLoading || isPublicRoute) {
+    const guestEntry = process.env.NEXT_PUBLIC_GUEST_CART === '1' &&
+      (pathname === '/public' || pathname === '/public/carrito');
+    if (guestEntry && openLinkedOrder()) return;
+    if (loading || isPublicRoute || refreshVisit) {
       return;
     }
     
     if (!hasValidAccess) {
+      if (guestEntry) {
+        try {
+          const store = window.localStorage;
+          const existing = store.getItem('user') || currentVisit(store) !== null ||
+            /(?:^|;\s*)(?:auth_user|auth_token|prospecto_token)=/.test(document.cookie);
+          const proposal = process.env.NEXT_PUBLIC_CART_PILOT === '1' &&
+            destinationAfterLogin(window.sessionStorage) === reviewPath;
+          if (!existing && !proposal) {
+            window.location.replace('/invitado');
+            return;
+          }
+        } catch { /* Ante una duda, usar los controles normales de la tienda. */ }
+      }
       console.log('❌ Sin acceso válido, redirigiendo al login');
       router.push('/');
     }
-  }, [isLoading, isPublicRoute, hasValidAccess, router]);
+  }, [loading, isPublicRoute, hasValidAccess, router, refreshVisit, pathname]);
   
   
   if (isPublicRoute) {
     return <>{children}</>;
   }
   
-  if (isLoading) {
+  if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="flex flex-col items-center">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-600 mb-4"></div>
           <p className="text-gray-600">
-            {isValidatingToken ? 'Validando acceso...' : 'Verificando acceso...'}
+            Verificando acceso…
           </p>
         </div>
       </div>
     );
   }
   
+  if (refreshVisit) {
+    return <section className="mx-auto max-w-lg p-8 text-center">
+      <p role="alert">Para retomar la visita, volvé a abrir el enlace que recibiste por WhatsApp.</p>
+      <a href="/" className="mt-4 block font-semibold text-orange-800 underline">Iniciar sesión como cliente</a>
+    </section>;
+  }
+
   if (!hasValidAccess) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">

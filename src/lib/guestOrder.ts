@@ -1,0 +1,138 @@
+import {createHash, createHmac, timingSafeEqual} from 'node:crypto';
+import type {Pool, RowDataPacket, ResultSetHeader} from 'mysql2/promise';
+import type {DraftReceipt} from './cartCheckout';
+import {createCartReader} from './cartStore';
+import {resolveCartDraft} from './resolveCartDraft';
+import {activeList,isGuestSku} from './guestCatalog';
+import {crearPedidoPreliminar} from '@/data/data';
+
+type Selection = {cartId:string; items:{sku:string;cantidad:number}[]};
+type Ticket = {proof:string;expires:number};
+type ReadDB = Pick<Pool,'execute'>;
+export type Policy = {key:Buffer;first:number;repeat:number};
+type Issue = 'INVALID'|'ACCOUNT'|'CHANGED'|'MINIMUM'|'EXPIRED'|'CHECK'|'USED';
+export class GuestIssue extends Error {
+  constructor(readonly code:Issue, readonly sku?:string){ super(code); }
+}
+const valid = (n:unknown):n is number => Number.isSafeInteger(n) && Number(n)>0;
+function record(x:unknown, names:string[]):x is Record<string,unknown>{
+  return !!x && typeof x==='object' && !Array.isArray(x) && Object.keys(x).length===names.length &&
+    names.every(n=>Object.hasOwn(x,n));
+}
+function input(body:unknown, checkout:boolean):Selection {
+  const fields=['cartId','items'];
+  if(checkout) fields.push('proof','expires');
+  if(!record(body,fields) || typeof body.cartId!=='string' || !/^[0-9a-f]{32}$/.test(body.cartId)
+    || !Array.isArray(body.items) || !body.items.length || body.items.length>250) throw new GuestIssue('INVALID');
+  const seen=new Set<string>();
+  const items=body.items.map(row=>{
+    if(!record(row,['sku','cantidad']) || !isGuestSku(row.sku) || seen.has(row.sku)
+       || !valid(row.cantidad) || row.cantidad>9999) throw new GuestIssue('INVALID');
+    seen.add(row.sku);
+    return {sku:row.sku,cantidad:row.cantidad};
+  });
+  return {cartId:body.cartId,items};
+}
+function sign(policy:Policy,id:number,cartId:string,quote:unknown) {
+  return createHmac('sha256',policy.key).update(JSON.stringify(['guest/v1',id,cartId,quote])).digest();
+}
+async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expires:number){
+  const reader=createCartReader(db);
+  const account=await reader.loadAccount(id);
+  if(!account) throw new GuestIssue('ACCOUNT');
+  const list=await activeList(db);
+  // La aplicación recibe decisiones comerciales ya verificadas en el ERP.
+  // La existencia de un remito o de una cuenta no sustituye esas validaciones.
+  const [status]=await db.execute<RowDataPacket[]>(
+    'SELECT alta_verificada, recompra_verificada, condiciones_verificadas FROM carrito_invitado_habilitacion WHERE cliente_id=? LIMIT 2',[id]);
+  if(status.length!==1 || status[0].alta_verificada!==1) throw new GuestIssue('ACCOUNT');
+  const flags=status[0];
+  if(flags.condiciones_verificadas!==1 || ![0,1].includes(flags.recompra_verificada)) throw new GuestIssue('CHECK');
+  const minimumCents=flags.recompra_verificada===1?policy.repeat:policy.first;
+  if(!Number.isSafeInteger(minimumCents)||minimumCents<0) throw new GuestIssue('CHECK');
+  const lines=[];
+  let totalCents=0;
+  for(let pos=0;pos<selection.items.length;pos+=20) {
+    const chunk=selection.items.slice(pos,pos+20);
+    try {
+      const catalog=await reader.loadCatalog(account,chunk.map(l=>l.sku),true);
+      const items=chunk.map((l,i)=>{
+        const row=catalog[i];
+        if(l.cantidad>row.stock_real || (row.de_a_10 && l.cantidad%10!==0)) throw new GuestIssue('CHANGED',l.sku);
+        const unitCents=Math.round(row.precio_venta*100);
+        const ref=list.prices.get(l.sku);
+        if(!ref || ref.cents!==unitCents || ref.step!==(row.de_a_10?10:1)) throw new GuestIssue('CHANGED',l.sku);
+        return {...l,unitCents};
+      });
+      const checked=resolveCartDraft({active:true,recipient:account.subject,expiresAtMs:expires,items},account,catalog,Date.now());
+      for(const [i,line] of checked.items.entries()) {
+        const product=checked.articulos[i];
+        const cents=items[i].unitCents;
+        const subtotal=cents*line.cantidad;
+        totalCents+=subtotal;
+        if(!valid(totalCents)) throw new GuestIssue('INVALID');
+        lines.push({...line,title:product.item_nombre,model:product.modelo,step:product.de_a_10?10:1,cents,subtotal});
+      }
+    } catch(e) {
+      if(e instanceof GuestIssue) throw e;
+      if(e instanceof Error && e.message==='Selección no disponible') throw new GuestIssue('CHECK');
+      throw e;
+    }
+  }
+  if(Date.now()>=list.until) throw new GuestIssue('EXPIRED');
+  return {lines,totalCents,minimumCents,expires};
+}
+export async function reviewGuest(db:ReadDB,id:number,body:unknown,policy:Policy){
+  const selection=input(body,false);
+  if(!valid(id)||!await createCartReader(db).loadAccount(id)) throw new GuestIssue('ACCOUNT');
+  const [prior]=await db.execute<RowDataPacket[]>(
+    'SELECT cliente_id,pedido_id FROM carrito_invitado_acuses WHERE cart_id=UNHEX(?)',[selection.cartId]);
+  if(prior.length){
+    if(Number(prior[0].cliente_id)!==id||!valid(Number(prior[0].pedido_id)))throw new GuestIssue('USED');
+    return {recovered:true,orderId:Number(prior[0].pedido_id)};
+  }
+  const result=await quote(db,id,selection,policy,Date.now()+900000);
+  return {...result,proof:sign(policy,id,selection.cartId,result).toString('hex')};
+}
+function orderReceipt(id:number,selection:Selection,ticket:Ticket):DraftReceipt {
+  const digest=createHash('sha256').update(JSON.stringify([id,selection,ticket])).digest('hex');
+  let repeated=false;
+  return {
+    get repeated(){return repeated},
+    async find(cx){
+      const [clients]=await cx.execute<RowDataPacket[]>(
+        "SELECT id FROM clientes WHERE id=? AND habilitado=1 AND id<>2223 AND COALESCE(razon_social,'')<>'Administrador' FOR UPDATE",[id]);
+      if(clients.length!==1) throw new GuestIssue('ACCOUNT');
+      await cx.execute('INSERT INTO carrito_invitado_acuses (cart_id,cliente_id,huella) VALUES (UNHEX(?),?,UNHEX(?)) ON DUPLICATE KEY UPDATE cart_id=cart_id',[selection.cartId,id,digest]);
+      const [rows]=await cx.execute<RowDataPacket[]>(
+        'SELECT cliente_id,LOWER(HEX(huella)) AS huella,pedido_id FROM carrito_invitado_acuses WHERE cart_id=UNHEX(?) FOR UPDATE',[selection.cartId]);
+      const row=rows[0];
+      if(!row || row.huella!==digest || Number(row.cliente_id)!==id) throw new GuestIssue('USED');
+      if(row.pedido_id===null) return null;
+      if(!valid(Number(row.pedido_id))) throw new GuestIssue('CHECK');
+      repeated=true;
+      return Number(row.pedido_id);
+    },
+    async save(cx,orderId){
+      const [res]=await cx.execute<ResultSetHeader>('UPDATE carrito_invitado_acuses SET pedido_id=? WHERE cart_id=UNHEX(?) AND cliente_id=? AND huella=UNHEX(?) AND pedido_id IS NULL',[orderId,selection.cartId,id,digest]);
+      if(!valid(orderId) || res.affectedRows!==1) throw new GuestIssue('CHECK');
+    }
+  };
+}
+export async function confirmGuest(id:number,body:unknown,policy:Policy){
+  const selection=input(body,true);
+  const {proof,expires}=body as Ticket;
+  if(!valid(id) || typeof proof!=='string' || !/^[0-9a-f]{64}$/.test(proof) || !valid(expires)) throw new GuestIssue('INVALID');
+  const receipt=orderReceipt(id,selection,{proof,expires});
+  const orderId=await crearPedidoPreliminar(id,[],'Carrito iniciado como invitado',async cx=>{
+    if(expires<=Date.now()) throw new GuestIssue('EXPIRED');
+    const codes=selection.items.map(x=>x.sku).sort();
+    await cx.execute('SELECT codigo_interno FROM articulos WHERE codigo_interno IN ('+codes.map(()=>'?').join(',')+') ORDER BY codigo_interno FOR UPDATE',codes);
+    const current=await quote(cx,id,selection,policy,expires);
+    if(!timingSafeEqual(sign(policy,id,selection.cartId,current),Buffer.from(proof,'hex'))) throw new GuestIssue('CHANGED');
+    if(current.totalCents<current.minimumCents) throw new GuestIssue('MINIMUM');
+    if(expires<=Date.now()) throw new GuestIssue('EXPIRED');
+    return current.lines.map(l=>({codigo_interno:l.sku,cantidad:l.cantidad,precio:l.cents/100,sugerencia:''}));
+  },receipt);
+  return {orderId,repeated:receipt.repeated};
+}

@@ -48,11 +48,13 @@ export async function confirmDialog(options: {
   confirmButtonText?: string;
   cancelButtonText?: string;
   icon?: SweetAlertIcon;
+  containerClass?: string;
 }) {
   const result = await Swal.fire({
     title: options.title,
     text: options.text,
     icon: options.icon ?? 'question',
+    ...(options.containerClass ? {customClass: {container: options.containerClass}} : {}),
     showCancelButton: true,
     confirmButtonText: options.confirmButtonText ?? 'Confirmar',
     cancelButtonText: options.cancelButtonText ?? 'Cancelar',

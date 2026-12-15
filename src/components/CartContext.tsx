@@ -1,9 +1,14 @@
 "use client";
-import { createContext, useContext, useState, useEffect, ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, useRef, ReactNode } from "react";
+import {sameVisit, type Visit} from './visitSession';
 import { Articulo } from "@/types/types";
 import { getMaxAllowedQuantity, getQuantityStep, isDeA10, normalizeQuantity } from "@/lib/quantityRules";
 
-type CartItem = {
+import { importarBorrador, type CartDraft } from "@/lib/cartDraft";
+
+export type CartItem = {
+  cartDraftId?: string;
+  cartDraftReadOnly?: boolean;
   codigo_interno: string;
   modelo: string;
   item_nombre: string;
@@ -21,12 +26,19 @@ type CartItem = {
 
 type CartContextType = {
   cart: CartItem[];
+  draftScope: string | null;
+  cartSaved: boolean;
+  visitMatches: (prospectId: number | null) => boolean;
+  cartOpen: boolean;
+  setCartOpen: (open: boolean) => void;
+  importCartDraft: (borrador: CartDraft, aceptar: boolean) => ReturnType<typeof importarBorrador>;
   addToCart: (articulo: Articulo, nombre: string, cantidad?: number, sugerencia?: string) => void;
   removeFromCart: (codigo_interno: string) => void;
   changeQuantity: (codigo_interno: string, delta: number) => void;
   setItemQuantity: (codigo_interno: string, cantidad: number, articulo?: Articulo) => void;
   updateSugerencia: (codigo_interno: string, sugerencia: string) => void;
   clearCart: () => void;
+  discardLinkedDraft: (expected: readonly CartItem[], encoded: string, account: string) => boolean;
   getStockWarnings: () => { hasWarnings: boolean; warnings: string[] };
 };
 
@@ -56,35 +68,85 @@ const getCloudinaryImageUrl = (dataDetail: any): string => {
   return '';
 };
 
-export function CartProvider({ children }: { children: ReactNode }) {
+// Las visitas no heredan el almacenamiento local del cliente ni un borrador de WhatsApp.
+export function CartProvider({children, scope = null, visit = null}: {
+  children: ReactNode; scope?: string | null; visit?: Visit | null;
+}) {
+  const storageKey = visit?.cartKey ?? (scope ? CART_STORAGE_KEY + ':wa:' + scope : CART_STORAGE_KEY);
+  return <StoredCart key={storageKey} storageKey={storageKey} scope={visit ? null : scope} visit={visit}>{children}</StoredCart>;
+}
+
+function StoredCart({children, storageKey, scope, visit}: {
+  children: ReactNode; storageKey: string; scope: string | null; visit: Visit | null;
+}) {
+  const storage = () => visit ? window.sessionStorage : window.localStorage;
+  const visitMatches = (prospectId: number | null) => {
+    if (!sameVisit(visit, window.localStorage)) return false;
+    if (!visit) return prospectId === null;
+    return !visit.isChatbot && visit.prospecto.id === prospectId;
+  };
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [cartOpen, setCartOpen] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
 
-  // Cargar carrito desde localStorage al montar el componente
+  const [cartReadOK, setCartReadOK] = useState(false);
+  const [saved, setSaved] = useState<CartItem[] | null>(null);
+  const lastRead = useRef<string | null>(null);
+
+  // Recuperar solo la selección correspondiente al modo actual.
   useEffect(() => {
     try {
-      const savedCart = localStorage.getItem(CART_STORAGE_KEY);
-      if (savedCart) {
-        const parsedCart = JSON.parse(savedCart);
+      const savedCart = storage().getItem(storageKey);
+      lastRead.current = savedCart;
+      if (savedCart !== null) {
+        const parsedCart: unknown = JSON.parse(savedCart);
+        if (!Array.isArray(parsedCart)) throw new Error('Carrito local no reconocido');
         setCart(parsedCart);
+        setSaved(parsedCart);
       }
+      setCartReadOK(true);
     } catch (error) {
       console.error('Error cargando carrito desde localStorage:', error);
     } finally {
       setIsLoaded(true);
     }
-  }, []);
+    if (!scope) return;
+    const invalidate = (event: StorageEvent) => {
+      if (event.key === storageKey || event.key === null) setCartReadOK(false);
+    };
+    window.addEventListener('storage', invalidate);
+    return () => window.removeEventListener('storage', invalidate);
+  }, [scope, storageKey, visit]);
 
-  // Guardar carrito en localStorage cada vez que cambie
+  // Conservar los cambios de esta selección.
   useEffect(() => {
-    if (isLoaded) {
+    if (isLoaded && cartReadOK && cart !== saved) {
       try {
-        localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+        if ((visit && !sameVisit(visit, window.localStorage)) ||
+            ((scope || visit) && lastRead.current !== storage().getItem(storageKey))) {
+          setCartReadOK(false);
+          return;
+        }
+        const encoded = JSON.stringify(cart);
+        if (encoded !== lastRead.current && (cart.length > 0 || lastRead.current !== null)) {
+          storage().setItem(storageKey, encoded);
+          lastRead.current = encoded;
+        }
+        setSaved(cart);
       } catch (error) {
+        if (scope || visit) setCartReadOK(false);
         console.error('Error guardando carrito en localStorage:', error);
       }
     }
-  }, [cart, isLoaded]);
+  }, [cart, isLoaded, cartReadOK, saved, scope, storageKey, visit]);
+
+  const importCartDraft = (borrador: CartDraft, aceptar: boolean) =>
+    importarBorrador(borrador, aceptar, {
+      cargado: !visit && isLoaded && cartReadOK,
+      actual: cart,
+      leer: () => localStorage.getItem(storageKey),
+      actualizar: setCart,
+    });
 
   // ✅ Función para obtener advertencias de stock
   const getStockWarnings = () => {
@@ -340,10 +402,23 @@ export function CartProvider({ children }: { children: ReactNode }) {
     );
   };
 
+  // El segundo clic debe seguir apuntando al mismo carrito vinculado y guardado.
+  // Una edición pendiente de React o una escritura en otra pestaña tienen prioridad.
+  const discardLinkedDraft = (expected: readonly CartItem[], encoded: string, account: string) => {
+    if (!scope || scope !== account || !cartReadOK || cart !== saved || cart !== expected ||
+        !cart.length || !cart[0].cartDraftId || cart.some(x => x.cartDraftId !== cart[0].cartDraftId) ||
+        lastRead.current !== encoded || JSON.stringify(cart) !== encoded) return false;
+    try {
+      if (localStorage.getItem(storageKey) !== encoded) return false;
+    } catch { return false; }
+    setCart(previous => previous === expected ? [] : previous);
+    return true;
+  };
+
   const clearCart = () => {
     setCart([]);
     try {
-      localStorage.removeItem(CART_STORAGE_KEY);
+      if (!scope && !visit) localStorage.removeItem(storageKey);
     } catch (error) {
       console.error('Error limpiando carrito del localStorage:', error);
     }
@@ -353,15 +428,26 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return null;
   }
 
+  if ((scope || visit) && !cartReadOK) {
+    return <p role="alert">No pudimos sincronizar el carrito. Revisá la otra pestaña y recargá esta página.</p>;
+  }
+
   return (
     <CartContext.Provider value={{ 
       cart, 
+      draftScope: scope,
+      visitMatches,
+      cartSaved: cartReadOK && saved === cart,
+      cartOpen,
+      setCartOpen,
+      importCartDraft,
       addToCart, 
       removeFromCart, 
       changeQuantity, 
       setItemQuantity, 
       updateSugerencia,
       clearCart,
+      discardLinkedDraft,
       getStockWarnings
     }}>
       {children}

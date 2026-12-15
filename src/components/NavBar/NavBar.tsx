@@ -23,9 +23,8 @@ export default function NavBar() {
   } = useAuth();
   const { isProspectoMode, isChatbotMode, prospectoData, clearProspectoSession } = useProspectoMode(); // ✅ AGREGADO isChatbotMode
   
-  const [cartOpen, setCartOpen] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
-  const { cart } = useCart();
+  const { cart, cartOpen, setCartOpen } = useCart();
   const pathname = usePathname();
   const router = useRouter();
 
@@ -258,7 +257,7 @@ export default function NavBar() {
           )}
           
           {!isChatbotMode && (
-            <button onClick={() => setCartOpen(true)} className="relative">
+            <button type="button" aria-label="Abrir carrito" onClick={() => setCartOpen(true)} className="relative">
               <Image
                 src="/cart.svg"
                 width={30}

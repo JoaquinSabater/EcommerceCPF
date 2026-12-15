@@ -1,12 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowLeftIcon, EyeIcon, EyeSlashIcon, LockClosedIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 
 export default function SetPasswordPage() {
   const router = useRouter();
+  const params = useSearchParams();
+  const guestEnabled = process.env.NEXT_PUBLIC_GUEST_CART === '1' && !params.has('token');
+  const fromGuest = guestEnabled && params.getAll('desde').length === 1 && params.get('desde') === 'invitado';
+  const loginPath = fromGuest ? '/?desde=invitado' : '/';
   const [cuil, setCuil] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -49,7 +53,7 @@ export default function SetPasswordPage() {
       if (response.ok && data.success) {
         setSuccess(true);
         setTimeout(() => {
-          router.push('/');
+          router.push(loginPath);
         }, 3000);
       } else {
         setError(data.message || 'Error al configurar la contraseña');
@@ -81,12 +85,16 @@ export default function SetPasswordPage() {
           </div>
           <h2 className="text-2xl font-bold text-gray-900 mb-4">Cuenta no habilitada</h2>
           <p className="text-gray-600 mb-6">
-            Tu cuenta aún no está habilitada para usar el carrito de compras. 
-            Por favor, contacta a tu vendedor para solicitar la activación.
+            {guestEnabled
+              ? 'Podés seguir armando el carrito. Para confirmar el pedido, solicitá la habilitación por WhatsApp.'
+              : 'Tu cuenta aún no está habilitada para usar el carrito de compras. Por favor, contacta a tu vendedor para solicitar la activación.'}
           </p>
+          {guestEnabled && <a className="mb-4 block font-semibold text-orange-800 underline" href="/invitado">
+            {fromGuest ? 'Volver a mi carrito' : 'Armar carrito como invitado'}
+          </a>}
           <div className="space-y-3">
             <Link 
-              href="/" 
+              href={loginPath}
               className="w-full text-gray-600 hover:text-gray-800 py-2 px-4 rounded-lg border border-gray-300 hover:bg-gray-50 transition-colors inline-block"
             >
               Volver al login
@@ -118,7 +126,7 @@ export default function SetPasswordPage() {
               Recuperar contraseña
             </Link>
             <Link 
-              href="/" 
+              href={loginPath}
               className="w-full text-gray-600 hover:text-gray-800 py-2 px-4 rounded-lg border border-gray-300 hover:bg-gray-50 transition-colors inline-block"
             >
               Volver al login
@@ -143,7 +151,7 @@ export default function SetPasswordPage() {
             Tu contraseña ha sido configurada exitosamente. Ahora puedes iniciar sesión con tu CUIL y contraseña.
           </p>
           <Link 
-            href="/" 
+            href={loginPath}
             className="text-white py-2 px-4 rounded-lg font-medium transition-colors inline-block"
             style={{ backgroundColor: '#ea580c' }}
           >
@@ -159,7 +167,7 @@ export default function SetPasswordPage() {
       <div className="bg-white p-8 rounded-lg shadow-md w-full max-w-md">
         <div className="mb-6">
           <Link 
-            href="/" 
+            href={loginPath}
             className="inline-flex items-center text-orange-600 hover:text-orange-700 mb-4"
           >
             <ArrowLeftIcon className="h-4 w-4 mr-2" />

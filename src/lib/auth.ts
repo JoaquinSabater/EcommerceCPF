@@ -13,6 +13,7 @@ export interface AuthUser {
   vendedor_id?: number;
   Distribuidor?: number;
   isAdmin?: boolean;
+  authenticatedByPassword?: boolean;
   contenidoEspecial?: number;
 }
 

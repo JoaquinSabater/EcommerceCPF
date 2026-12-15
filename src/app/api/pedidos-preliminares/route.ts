@@ -4,6 +4,10 @@ import { crearPedidoPreliminar } from '@/data/data';
 import { requireAuth, validateId } from '@/lib/auth';
 import { getActivePromotion } from '@/lib/promotions';
 import { db } from '@/data/mysql';
+import { pilotConfig } from '@/lib/cartPilot';
+import { checkoutDraft, createDraftReceipt, DraftConflict } from '@/lib/cartCheckout';
+import { createCartReader } from '@/lib/cartStore';
+import { resolveCartDraft } from '@/lib/resolveCartDraft';
 
 export async function POST(request: NextRequest) {
   // 🔒 PROTECCIÓN: Verificar autenticación
@@ -42,17 +46,34 @@ export async function POST(request: NextRequest) {
       //itemsCount: itemsCarrito.length
     //});
 
+    const linked = Object.hasOwn(body,'cartDraftId');
+    const config = linked ? pilotConfig(process.env) : null;
+    if (linked && (!config?.allowCheckout || !config.allowed.has(user.id) ||
+          request.headers.get('origin') !== config.origin || request.cookies.has('prospecto_token'))) {
+      return NextResponse.json({error:'Esta propuesta permite sólo revisión.'},{status:409});
+    }
+    const receipt = config
+      ? createDraftReceipt(config, user.id, body.cartDraftId, itemsCarrito, createCartReader)
+      : undefined;
     const pedidoPreliminarId = await crearPedidoPreliminar(
-      clienteId,
-      itemsCarrito,
-      observaciones
+      clienteId, itemsCarrito,
+      linked ? 'Pedido desde selección de WhatsApp' : observaciones,
+      config ? cx => checkoutDraft(cx,createCartReader(cx),resolveCartDraft,config,
+        user.id,body.cartDraftId,itemsCarrito) : undefined,
+      receipt
     );
+    if (receipt?.repeated) {
+      return NextResponse.json({
+        success: true, pedidoPreliminarId, alreadyConfirmed: true,
+        message: 'Este pedido ya estaba confirmado.'
+      }, {headers:{'Cache-Control':'private, no-store'}});
+    }
 
     let promocionPedidosCount: number | null = null;
-    const promoActiva = await getActivePromotion();
-
-    if (promoActiva) {
-      try {
+    // El pedido ya está confirmado. El contador no debe producir un falso error de compra.
+    try {
+      const promoActiva = await getActivePromotion();
+      if (promoActiva) {
         await db.query(
           `UPDATE clientes_auth
            SET promocion_pedidos_count = LEAST(promocion_pedidos_count + 1, ?)
@@ -68,9 +89,9 @@ export async function POST(request: NextRequest) {
         if (countRows.length > 0) {
           promocionPedidosCount = countRows[0].promocion_pedidos_count;
         }
-      } catch (promoError) {
-        console.warn('⚠️ No se pudo actualizar el contador de promo, pero el pedido fue creado:', promoError);
       }
+    } catch {
+      console.warn('No se pudo actualizar el contador de promociones del pedido creado.');
     }
 
     return NextResponse.json({ 
@@ -81,6 +102,9 @@ export async function POST(request: NextRequest) {
     });
 
 } catch (error) {
+  if (error instanceof DraftConflict) {
+    return NextResponse.json({error:error.message},{status:409});
+  }
   console.error('❌ Error creating pedido preliminar:', error);
   
   let errorMessage = 'Error al crear el pedido preliminar';

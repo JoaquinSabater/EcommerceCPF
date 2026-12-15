@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
+import {clearVisit, closeClient} from '@/components/visitSession';
 import { User } from '@/types/types';
 
 export function useAuth() {
@@ -9,6 +10,9 @@ export function useAuth() {
   const [loading, setLoading] = useState(true);
   const router = useRouter();
   const pathname = usePathname();
+  // En estos dos accesos RouteGuard elige entre cuenta, visita y carrito invitado.
+  const checkGuestEntry = process.env.NEXT_PUBLIC_GUEST_CART === '1' &&
+    (pathname === '/public' || pathname === '/public/carrito');
 
   useEffect(() => {
     checkAuth();
@@ -44,7 +48,7 @@ export function useAuth() {
           '/stock-ambulante'
         ];
         
-        const shouldNotRedirect = publicRoutes.includes(pathname) || 
+        const shouldNotRedirect = checkGuestEntry || publicRoutes.includes(pathname) ||
                                  (prospectoModeActive && prospectoDataStored) ||
                                  (chatbotModeActive && prospectoDataStored);
         
@@ -74,7 +78,7 @@ export function useAuth() {
         '/stock-ambulante'
       ];
       
-      const shouldNotRedirect = publicRoutes.includes(pathname) || 
+      const shouldNotRedirect = checkGuestEntry || publicRoutes.includes(pathname) ||
                                (prospectoModeActive && prospectoDataStored) ||
                                (chatbotModeActive && prospectoDataStored);
       
@@ -110,21 +114,8 @@ export function useAuth() {
     }
   };
 
-  const clearAuthData = () => {
-    localStorage.removeItem('user');
-    
-    const expireDate = 'Thu, 01 Jan 1970 00:00:01 GMT';
-    document.cookie = `auth_user=; path=/; expires=${expireDate}`;
-    document.cookie = `auth_token=; path=/; expires=${expireDate}`;
-  };
-
-  const clearProspectoMode = () => {
-    localStorage.removeItem('prospecto_mode');
-    localStorage.removeItem('chatbot_mode');
-    localStorage.removeItem('prospecto_data');
-    localStorage.removeItem('prospecto_cart');
-    localStorage.removeItem('prospecto_token');
-  };
+  const clearAuthData = () => closeClient(localStorage, document);
+  const clearProspectoMode = () => clearVisit(localStorage);
 
   const logout = () => {
     clearAuthData();

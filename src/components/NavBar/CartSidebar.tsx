@@ -10,7 +10,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/hooks/useAuth';
 import { useProspectoMode } from '@/hooks/useProspectoMode';
 import { useDolar } from '@/contexts/DolarContext';
-import { showError, showInfo, showSuccess, showWarning } from '@/lib/swal';
+import { confirmDialog, showError, showInfo, showSuccess, showWarning } from '@/lib/swal';
 import { getMaxAllowedQuantity, getQuantityStep } from '@/lib/quantityRules';
 
 interface PromoAPIResponse {
@@ -27,7 +27,10 @@ interface PromoAPIResponse {
 
 export default function CartSidebar({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const sidebarRef = useRef<HTMLDivElement>(null);
-  const { cart, changeQuantity, clearCart, getStockWarnings } = useCart(); 
+  const { cart, changeQuantity, clearCart, getStockWarnings, draftScope, cartSaved, visitMatches } = useCart();
+  const draftIds = new Set(cart.flatMap(row=>row.cartDraftId ? [row.cartDraftId] : []));
+  const [cartDraftId] = draftIds;
+  const reviewOnly = Boolean(cartDraftId && cart.some(row => row.cartDraftReadOnly === true));
   const { user, getPrecioConDescuento, isDistribuidor, esCategoriaExcluida, updateUser } = useAuth();
   const { isProspectoMode, isChatbotMode, prospectoData } = useProspectoMode();
   const router = useRouter();
@@ -174,9 +177,35 @@ export default function CartSidebar({ isOpen, onClose }: { isOpen: boolean; onCl
     0
   );
 
+  const reviewOrderStatus = async () => {
+    const seeOrders = await confirmDialog({
+      title: 'Verificá el estado del pedido',
+      text: 'No pudimos confirmar el estado. Conservamos tu carrito. Consultá Mis pedidos antes de volver a intentarlo.',
+      confirmButtonText: 'Ver Mis pedidos',
+      cancelButtonText: 'Volver al carrito',
+      containerClass: 'cart-status-dialog',
+      icon: 'info',
+    });
+    if (seeOrders) {
+      onClose();
+      router.push('/admin/pedidos');
+    }
+  };
+
   const handleBuy = async () => {
     if (isChatbotMode) {
       showInfo('Modo chatbot', 'Este carrito es solo para consultas. No se pueden realizar pedidos en modo chatbot.');
+      return;
+    }
+
+    if (!visitMatches(isProspectoMode ? prospectoData?.id ?? null : null) || (isProspectoMode && !cartSaved)) {
+      showInfo('Revisá la sesión', 'Recargá la tienda para verificar el carrito antes de continuar.');
+      return;
+    }
+
+    if (cartDraftId && (reviewOnly || !cartSaved || isProspectoMode ||
+        draftScope !== 'cliente:'+user?.id || draftIds.size !== 1 || cart.some(r => r.cartDraftId !== cartDraftId))) {
+      showInfo('Revisá el carrito', 'Pedí una nueva revisión de la selección por WhatsApp.');
       return;
     }
 
@@ -235,6 +264,7 @@ export default function CartSidebar({ isOpen, onClose }: { isOpen: boolean; onCl
           },
           body: JSON.stringify({
             clienteId: user.id,
+            ...(cartDraftId ? {cartDraftId} : {}),
             itemsCarrito,
             observaciones: `Pedido creado desde el carrito - Total: $${Math.round(totalEnPesos).toLocaleString()} ARS${isDistribuidor() ? ' (precio mostrado con descuento distribuidor)' : ''}`
           }),
@@ -250,17 +280,26 @@ export default function CartSidebar({ isOpen, onClose }: { isOpen: boolean; onCl
         if (isProspectoMode) {
           showSuccess('Solicitud enviada', `Número de pedido preliminar: ${data.pedidoPreliminarId}. El vendedor se pondrá en contacto contigo pronto.`);
         } else {
-          showSuccess('Pedido creado', `Número de pedido preliminar: ${data.pedidoPreliminarId}`);
+          showSuccess(cartDraftId && data.alreadyConfirmed ? 'Pedido ya registrado' : 'Pedido creado',
+            `Número de pedido preliminar: ${data.pedidoPreliminarId}`);
           if (typeof data.promocionPedidosCount === 'number' && user) {
             updateUser({ ...user, promocionPedidosCount: data.promocionPedidosCount });
           }
           router.push('/admin/pedidos');
         }
       } else {
+        if (cartDraftId) {
+          await reviewOrderStatus();
+          return;
+        }
         throw new Error(data.error || 'Error al crear el pedido');
       }
 
     } catch (error) {
+      if (cartDraftId) {
+        await reviewOrderStatus();
+        return;
+      }
       console.error('Error al crear pedido:', error);
       showError('Error al crear el pedido', 'Por favor, intentalo de nuevo.');
     } finally {
@@ -271,6 +310,8 @@ export default function CartSidebar({ isOpen, onClose }: { isOpen: boolean; onCl
   // ✅ Manejo de eventos con prevención de scroll
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
+      // El diálogo se monta en el body. Volver al carrito debe mantener abierto el panel.
+      if (event.target instanceof Element && event.target.closest('.cart-status-dialog')) return;
       if (
         sidebarRef.current &&
         !sidebarRef.current.contains(event.target as Node) &&
@@ -395,14 +436,11 @@ export default function CartSidebar({ isOpen, onClose }: { isOpen: boolean; onCl
                                 quality="auto"
                                 format="auto"
                                 onError={(e) => {
-                                  console.warn(`Error cargando imagen del carrito: ${item.foto_portada || item.foto1_url}`);
-                                  // Fallback a imagen por defecto
-                                  const target = e.target as HTMLImageElement;
-                                  target.style.display = 'none';
-                                  target.parentElement!.innerHTML = `
-                                    <img src="/not-image.png" alt="${item.modelo}" 
-                                         class="object-contain w-full h-full" />
-                                  `;
+                                  const target = e.currentTarget;
+                                  if (!target.src.endsWith('/not-image.png')) {
+                                    target.removeAttribute('srcset');
+                                    target.src = '/not-image.png';
+                                  }
                                 }}
                               />
                             ) : (
@@ -563,11 +601,11 @@ export default function CartSidebar({ isOpen, onClose }: { isOpen: boolean; onCl
                   opacity: (isChatbotMode || stockValidation.hasWarnings) ? 0.75 : 1
                 }}
                 onClick={handleBuy}
-                disabled={isCreatingOrder || cart.length === 0 || stockValidation.hasWarnings || isChatbotMode}
+                disabled={reviewOnly || isCreatingOrder || cart.length === 0 || stockValidation.hasWarnings || isChatbotMode}
               >
                 {isChatbotMode ? (
                   '🔒 Modo consulta - Sin pedidos'
-                ) : isCreatingOrder ? (
+                ) : reviewOnly ? 'Prueba de carrito · sin envío de pedido' : isCreatingOrder ? (
                   <div className="flex items-center justify-center gap-2">
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
                     Enviando...

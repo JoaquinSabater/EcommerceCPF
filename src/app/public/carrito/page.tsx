@@ -1,20 +1,15 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCart } from '@/components/CartContext';
 import { useRouter } from 'next/navigation';
 
 export default function ResumenCarrito() {
-  const [items, setItems] = useState<any[]>([]);
+  const {cart: items} = useCart();
   const router = useRouter();
-
-  useEffect(() => {
-    const stored = localStorage.getItem('cartItems');
-    if (stored) setItems(JSON.parse(stored));
-  }, []);
 
   return (
     <div className="p-8 max-w-2xl mx-auto">
-      <h2 className="text-2xl font-bold mb-4">¡Gracias por tu compra!</h2>
+      <h2 className="text-2xl font-bold mb-4">Tu selección</h2>
       <ul className="mb-6">
         {items.length === 0 ? (
           <li>No hay productos en el carrito.</li>

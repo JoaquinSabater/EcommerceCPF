@@ -1,0 +1,312 @@
+'use client';
+import {useState,useMemo,useEffect,useRef} from 'react';
+import {Check,ChevronRight,LockKeyhole,Minus,Package,Plus,Search,ShoppingBag,Trash2,X} from 'lucide-react';
+import type {GuestProduct} from '@/lib/guestCatalog';
+import styles from './guest.module.css';
+
+type Line={sku:string;cantidad:number};
+type Cart={cartId:string;items:Line[];until:number};
+type Review={lines:(Line & {title:string;model:string;cents:number;subtotal:number})[];
+  totalCents:number;minimumCents:number;expires:number;proof:string;canConfirm:boolean};
+const money=(cents:number)=>'USD '+(cents/100).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2});
+const fold=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+const fresh=():Cart=>({cartId:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join(''),items:[],until:Date.now()+86400000});
+function readCart(key:string):Cart|null{
+  const raw=sessionStorage.getItem(key);
+  if(!raw) return null;
+  const value=JSON.parse(raw);
+  if(!value || !Number.isSafeInteger(value.until) || value.until<=Date.now() || value.until>Date.now()+86400000 ||
+    typeof value.cartId!=='string' || !/^[0-9a-f]{32}$/.test(value.cartId) ||
+    !Array.isArray(value.items) || !value.items.length || value.items.length>250) return null;
+  const used=new Set<string>();
+  const items=value.items.map((l:Line)=>{
+    if(!l || typeof l.sku!=='string' || !/^[A-Z0-9]{7,30}$/.test(l.sku) || used.has(l.sku) ||
+       !Number.isInteger(l.cantidad) || l.cantidad<1 || l.cantidad>9999) throw Error();
+    used.add(l.sku);
+    return {sku:l.sku,cantidad:l.cantidad};
+  });
+  return {cartId:value.cartId,items,until:value.until};
+}
+function Photo({product:p}:{product?:GuestProduct}){
+  const [failed,fail]=useState(false);
+  return p?.image&&!failed?<img loading="lazy" alt={p.title+' '+p.model} src={p.image} onError={()=>fail(true)}/>:
+    <span className="noPhoto"><Package size={26}/>Sin foto</span>;
+}
+function Quantity({qty,step,label,set}:{qty:number;step:number;label:string;set:(n:number)=>void}){
+  const [draft,edit]=useState<string|null>(null);
+  const apply=(n:number)=>{edit(null);set(n)};
+  return <div className="quantity">
+    <button aria-label={'Restar '+label} onClick={()=>apply(qty-step)}>{qty===step?<Trash2 size={16}/>:<Minus size={16}/>}</button>
+    <input aria-label={'Cantidad de '+label} type="text" inputMode="numeric" maxLength={4} value={draft??String(qty)}
+      onFocus={e=>e.currentTarget.select()} onChange={e=>edit(e.target.value.replace(/\D/g,''))}
+      onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur()}}
+      onBlur={()=>{if(draft!==null) apply(draft===''?qty:Number(draft))}}/>
+    <button aria-label={'Sumar '+label} disabled={qty+step>9999} onClick={()=>apply(qty+step)}><Plus size={17}/></button>
+  </div>;
+}
+const errors:Record<string,string>={
+  ACCOUNT:'Para confirmar necesitás una cuenta habilitada. Podés pedir el alta por WhatsApp. Tu selección sigue guardada.',
+  MINIMUM:'Revisá el mínimo de compra antes de confirmar.',
+  CHECK:'Hay artículos o condiciones de tu cuenta que requieren verificación. Conservamos tu selección.',
+  CHANGED:'Cambió el precio, la disponibilidad o la cuenta. Revisá la selección y volvé a calcular el pedido.',
+  EXPIRED:'La revisión venció. Volvé a revisar el carrito para actualizar los precios.',
+  USED:'Este carrito ya se procesó. Consultá tus pedidos antes de armar otro.',
+  INVALID:'Revisá los artículos y las cantidades. No pudimos validar el carrito.',
+  OFF:'La confirmación no está disponible en este momento. Conservamos tu selección.'
+};
+export default function GuestShop({demo}:{demo?:GuestProduct[]}){
+  const key=demo?'cpf.demo.v1':'cpf.invitado.v1';
+  const [catalog,products]=useState<GuestProduct[]>([]);
+  const [load,status]=useState<'loading'|'loaded'|'failed'>('loading');
+  const [retry,reload]=useState(0);
+  const [recheck,setRecheck]=useState(false);
+  const [,version]=useState(0);
+  const [filter,search]=useState('');
+  const [category,choose]=useState('');
+  const [page,limit]=useState(24);
+  const [cart,store]=useState<Cart|null>(null);
+  const [drawer,open]=useState(false);
+  const [notice,say]=useState('');
+  const [busy,wait]=useState(false);
+  const [logged,login]=useState(false);
+  const [review,preview]=useState<Review|null>(null);
+  const [order,done]=useState<number|null>(null);
+  const [uncertain,hold]=useState(false);
+  const [local,storage]=useState(true);
+  const startReview=useRef(false);
+  const locked=useRef(false);
+  const container=useRef<HTMLElement>(null);
+  useEffect(()=>{
+    try{
+      const saved=readCart(key);
+      store(saved??fresh());
+      if(!saved) sessionStorage.removeItem(key);
+      if(saved && sessionStorage.getItem(key+'.pending')===saved.cartId){
+        setRecheck(true);open(true);
+        say('El envío anterior quedó sin respuesta. Verificá el estado antes de editar o confirmar.');
+      }
+      if(saved && new URLSearchParams(location.search).get('revisar')==='1') startReview.current=true;
+    }catch{store(fresh());storage(false)}
+    function returned(event:PageTransitionEvent){if(event.persisted) location.reload()}
+    window.addEventListener('pageshow',returned);
+    return ()=>window.removeEventListener('pageshow',returned);
+  },[key]);
+  useEffect(()=>{
+    const ctrl=new AbortController();
+    async function fetchAll() {
+      status('loading');products([]);
+      if(demo){products(demo);status('loaded');return}
+      const all=new Map<string,GuestProduct>(),seen=new Set<string>();
+      let after:string|null=null;
+      do{
+        const endpoint:string='/api/invitado/productos'+(after?'?after='+encodeURIComponent(after):'');
+        const response:Response=await fetch(endpoint,{cache:'no-store',signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(20000)]),credentials:'omit'});
+        if(!response.ok) throw Error();
+        const data:{products:GuestProduct[];next:string|null}=await response.json();
+        if(ctrl.signal.aborted)return;
+        for(const p of data.products){if(all.has(p.sku)) throw Error();all.set(p.sku,p)}
+        after=data.next;
+        if(after!==null && (!/^[A-Z0-9]{7,30}$/.test(after)||seen.has(after))) throw Error();
+        if(after)seen.add(after);
+        products([...all.values()]);
+      }while(after);
+      status('loaded');
+    }
+    fetchAll().catch(()=>{if(!ctrl.signal.aborted) status('failed')});
+    return ()=>ctrl.abort();
+  },[demo,retry]);
+  const byCode=useMemo(()=>new Map(catalog.map(p=>[p.sku,p])),[catalog]);
+  const groups=useMemo(()=>[...new Set(catalog.map(p=>p.category))],[catalog]);
+  const filtered=useMemo(()=>{
+    const tokens=fold(filter.trim()).split(/\s+/);
+    return catalog.filter(p=>(!category||p.category===category)&&tokens.every(t=>fold([p.title,p.brand,p.model,p.sku,p.category].join(' ')).includes(t)));
+  },[catalog,category,filter]);
+  const lines=cart?.items??[];
+  const units=lines.reduce((sum,line)=>sum+line.cantidad,0);
+  const missing=lines.some(l=>!byCode.has(l.sku));
+  const priced=lines.every(l=>byCode.get(l.sku)?.cents!==undefined);
+  const amount=lines.reduce((sum,l)=>sum+l.cantidad*(byCode.get(l.sku)?.cents??0),0);
+  function save(next:Cart) {
+    store(next);
+    try{
+      if(next.items.length) sessionStorage.setItem(key,JSON.stringify(next));
+      else sessionStorage.removeItem(key);
+      storage(true);
+    }catch{storage(false)}
+  }
+  function change(sku:string,cantidad:number) {
+    if(locked.current||uncertain||recheck||!cart||review) return;
+    const step=byCode.get(sku)?.step??1;
+    if(!Number.isInteger(cantidad)||cantidad<0||cantidad>9999||cantidad%step!==0){
+      say('Usá múltiplos de '+step+' hasta 9.999 unidades.');open(true);return;
+    }
+    let items=lines.filter(l=>l.sku!==sku);
+    if(cantidad) items=items.length===lines.length?[...items,{sku,cantidad}]:lines.map(l=>l.sku===sku?{sku,cantidad}:l);
+    if(items.length>250){say('El carrito admite hasta 250 artículos distintos.');open(true);return}
+    say('');done(null);save({...fresh(),items});
+  }
+  async function submit(action:'revisar'|'confirmar',simLogin=false) {
+    if(!cart||!units||locked.current||(!uncertain&&!recheck&&missing))return;
+    if(cart.until<=Date.now()&&!uncertain&&!recheck){
+      preview(null);save(fresh());say('La selección de esta pestaña venció a las 24 horas.');return;
+    }
+    const confirm=action==='confirmar';
+    if(confirm && (!review || !review.canConfirm || review.totalCents<review.minimumCents))return;
+    locked.current=true;wait(true);say('');open(true);
+    try{
+      if(demo){
+        if(!logged&&!simLogin){login(true);return}
+        if(confirm){done(1);preview(null);save(fresh());return}
+        preview({lines:lines.map(l=>{
+          const p=byCode.get(l.sku)!;return {...l,title:p.title,model:p.model,cents:p.cents!,subtotal:l.cantidad*p.cents!};
+        }),totalCents:amount,minimumCents:0,expires:Date.now()+900000,proof:'',canConfirm:true});
+        return;
+      }
+      const body={cartId:cart.cartId,items:lines,...(confirm&&review?{proof:review.proof,expires:review.expires}:{})};
+      if(confirm) {
+        try{sessionStorage.setItem(key+'.pending',cart.cartId)}
+        catch{say('Para poder recuperar tu pedido, habilitá el almacenamiento de esta pestaña.');return}
+      }
+      const res=await fetch('/api/invitado/'+action,{method:'POST',cache:'no-store',credentials:'same-origin',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(25000)});
+      if(res.status===401){
+        if(uncertain){hold(false);setRecheck(true);preview(null);say('La sesión venció durante el envío. Ingresá de nuevo para comprobar el pedido.');return}
+        if(confirm)sessionStorage.removeItem(key+'.pending');
+        if(!local){say('Habilitá el almacenamiento en esta pestaña para conservar el carrito al ingresar.');return}
+        sessionStorage.setItem(key,JSON.stringify({...cart,until:Date.now()+86400000}));
+        if(new URLSearchParams(location.search).has('revisar')){
+          say('La sesión no está disponible. Volvé a ingresar para revisar.');preview(null);history.replaceState(null,'','/invitado');return;
+        }
+        location.assign('/?desde=invitado');return;
+      }
+      const data=await res.json();
+      if(!res.ok){
+        if(res.status>=500 && confirm)throw Error();
+        const definitivelyRejected=res.status===409&&['EXPIRED','MINIMUM','CHANGED','CHECK'].includes(data.code);
+        if(data.code==='USED'){hold(false);setRecheck(true);preview(null)}
+        else if(definitivelyRejected || (!uncertain&&!recheck)){
+          sessionStorage.removeItem(key+'.pending');hold(false);setRecheck(false);preview(null);
+        }
+        say((data.sku?data.sku+' · ':'')+(errors[data.code]??'No pudimos validar el carrito. Volvé a intentarlo.'));
+        if(['CHANGED','CHECK','EXPIRED'].includes(data.code))reload(n=>n+1);
+        return;
+      }
+      if(confirm || data.recovered===true){
+        if(!Number.isSafeInteger(data.orderId)||data.orderId<1)throw Error();
+        hold(false);setRecheck(false);done(data.orderId);preview(null);save(fresh());
+        try{sessionStorage.removeItem(key+'.pending')}catch{/* El acuse sigue en el servidor. */}
+      } else{
+        if(recheck){setRecheck(false);sessionStorage.removeItem(key+'.pending')}
+        preview(data);
+        if(priced && data.lines.some((l:Review['lines'][number])=>l.cents!==byCode.get(l.sku)?.cents))
+          say('Se actualizaron los precios. Verificá el nuevo detalle antes de confirmar.');
+      }
+    } catch {
+      if(confirm){hold(true);say('No recibimos la confirmación. Reintentá con el mismo carrito para comprobar el resultado sin duplicar el pedido.')}
+      else say('No pudimos revisar el pedido. Tu carrito se conserva en esta pestaña.');
+    }finally{locked.current=false;wait(false);if(container.current)container.current.scrollTop=0}
+  }
+  useEffect(()=>{
+    if(!cart||!startReview.current||(missing&&!recheck&&load==='loading'))return;
+    startReview.current=false;open(true);
+    if(!missing||recheck)void submit('revisar');
+  },[cart,load,missing,recheck]);
+  useEffect(()=>{
+    if(!drawer)return;
+    const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')open(false)};
+    window.addEventListener('keydown',onKey);
+    return ()=>window.removeEventListener('keydown',onKey);
+  },[drawer]);
+  function stepper(p:GuestProduct,qty:number){
+    return <Quantity step={p.step} qty={qty} label={p.title+' '+p.model} set={n=>change(p.sku,n)}/>;
+  }
+  useEffect(()=>{
+    if(!cart?.items.length || recheck || uncertain || busy) return;
+    const expire=()=>{preview(null);save(fresh());say('El carrito venció después de 24 horas en esta pestaña.')};
+    const timeout=window.setTimeout(expire,Math.max(0,cart.until-Date.now()));
+    return ()=>window.clearTimeout(timeout);
+  },[cart,uncertain,recheck,busy]);
+  useEffect(()=>{
+    const viewport=window.matchMedia('(max-width: 900px)');
+    const refresh=()=>version(v=>v+1);
+    viewport.addEventListener('change',refresh);
+    return ()=>viewport.removeEventListener('change',refresh);
+  },[]);
+  const frozen=busy||!!review||uncertain||recheck;
+  const priceSummary=review?money(review.totalCents):priced?money(amount):'Al ingresar';
+  const count=units.toLocaleString('es-AR')+(units===1?' unidad':' unidades');
+  return <main className={styles.shop}>
+    {demo&&<div className="demo">Demostración · Datos de prueba · Sin conexión a la tienda</div>}
+    <header><div className="wrap top">
+      <div className="brand"><img alt="" src="/logo_orange_on_transparent.png"/><strong>cellphonefree</strong></div>
+      <span className="mode">{review?'Revisión del pedido':'Tienda mayorista'}</span>
+      <button className="bag" aria-label="Abrir carrito" onClick={()=>{open(true);if(window.matchMedia("(min-width: 901px)").matches)container.current?.scrollIntoView({block:"nearest"})}}><ShoppingBag size={19}/>Carrito <b>{units}</b></button>
+    </div></header>
+    <div className="wrap layout">
+      <section className="browse" inert={drawer && typeof window!=='undefined' && window.matchMedia('(max-width: 900px)').matches}>
+        <h1>Armá tu pedido</h1>
+        <p>Primera compra desde USD 200 en mercadería. Solo necesitás una cuenta habilitada para confirmar.</p>
+        <label className="search"><Search size={21}/><input type="search" placeholder="Buscar por producto, marca, modelo o código" aria-label="Buscar artículos"
+          value={filter} onChange={e=>{search(e.target.value);limit(24)}}/></label>
+        <div className="filters">{['',...groups].map(g=><button key={g} aria-pressed={category===g} onClick={()=>{choose(g);limit(24)}}>{g||'Todos'}</button>)}</div>
+        <div className="found">{filtered.length} {filtered.length===1?'producto':'productos'}{load==='loading'?' · Cargando…':''}</div>
+        {load==='failed'&&<p role="alert">No pudimos completar el catálogo. <button className="link" onClick={()=>reload(n=>n+1)}>Reintentar</button></p>}
+        {load==='loaded'&&!filtered.length&&<p>No encontramos artículos. <button className="link" onClick={()=>{choose('');search('')}}>Ver todos</button></p>}
+        <div className="gridCards">{filtered.slice(0,page).map(p=>{
+          const n=lines.find(l=>l.sku===p.sku)?.cantidad;
+          return <article key={p.sku} className={n?'selected':''}>
+            <div className="photo"><Photo product={p}/>{n&&<span><Check size={15}/> {n}</span>}</div>
+            <div className="data">
+              <small>{p.brand} {p.model}</small><h3>{p.title}</h3>
+              <div className="sku">{p.sku} · {p.step===10?'De a 10':'Por unidad'}</div>
+              {p.cents!==undefined&&<div className="price">{money(p.cents)} <small>c/u</small></div>}
+              <fieldset disabled={frozen||!cart}>{n?stepper(p,n):<button className="add" onClick={()=>change(p.sku,p.step)}><Plus size={18}/> {p.step===10?'Agregar 10':'Agregar'}</button>}</fieldset>
+            </div>
+          </article>
+        })}</div>
+        {filtered.length>page&&<button className="more" onClick={()=>limit(page+24)}>Ver más productos</button>}
+      </section>
+      {drawer&&<button className="shade" aria-label="Cerrar panel" onClick={()=>open(false)}/>}
+      <aside ref={container} className={drawer?'shown':''} aria-label="Mi pedido">
+        <div className="panelTitle"><ShoppingBag size={22}/><h2>{review?'Revisá tu pedido':'Tu carrito'}</h2>
+          <button aria-label="Cerrar carrito" className="close" onClick={()=>open(false)}><X size={21}/></button></div>
+        {!local&&<p role="alert">Tu navegador no permite guardar la selección. Habilitá el almacenamiento antes de salir.</p>}
+        {notice&&<div className="notice" role="alert">{notice}</div>}
+        {(uncertain||recheck)&&!demo&&<a className="link" href="/admin/pedidos">Consultar Mis pedidos</a>}
+        {order?<div className="empty" role="status"><Check size={33}/><h3>{demo?'Prueba completada':'Pedido recibido · Nº '+order}</h3>
+          <p>{demo?'No se envió ningún pedido.':'Registramos tu pedido preliminar para su procesamiento.'}</p>
+          <button className="link" onClick={()=>{done(null);open(false)}}>Volver a la tienda</button></div>:
+        !units?<div className="empty"><ShoppingBag size={35}/><h3>Tu carrito está vacío</h3><p>Agregá un artículo para empezar.</p></div>:
+        <>
+          <div className="summary" aria-live="polite">{lines.length} {lines.length===1?'artículo':'artículos'} · {count}</div>
+          <div className="rows">{lines.map(l=>{
+            const p=byCode.get(l.sku), q=review?.lines.find(row=>row.sku===l.sku);
+            return <div className="row" key={l.sku}><div className="thumb"><Photo product={p}/></div>
+              <div className="desc"><b>{q?.title??p?.title??l.sku}</b><small>{p?.brand} {q?.model??p?.model}</small>
+                {q?<small>{q.cantidad} × {money(q.cents)}</small>:p?<>{p.cents!==undefined&&<small>{money(p.cents)} c/u</small>}<fieldset disabled={frozen}>{stepper(p,l.cantidad)}</fieldset></>:<small>{load==='loading'?'Cargando…':'No disponible'}</small>}</div>
+              <div className="lineTotal">{q?money(q.subtotal):p?.cents!==undefined?money(l.cantidad*p.cents):''}
+                {!review&&<button aria-label={'Quitar '+l.sku} disabled={frozen} onClick={()=>change(l.sku,0)}><Trash2 size={17}/></button>}</div>
+            </div>;
+          })}</div>
+          {missing&&load==='loaded'&&<p role="alert">Quitá los artículos que ya no están disponibles para continuar.</p>}
+          <div className="total"><span>Subtotal</span><b>{priceSummary}</b></div>
+          {recheck?<button disabled={busy} className="action" onClick={()=>submit('revisar')}>Verificar envío anterior</button>:review?<><p>Precios con IVA incluido. Envío aparte. Confirmar envía un pedido preliminar y no genera un cobro.</p>
+            {review.minimumCents>review.totalCents&&<p className="notice">Te faltan {money(review.minimumCents-review.totalCents)} para el mínimo de {money(review.minimumCents)}.</p>}
+            {!review.canConfirm&&<p>La tienda está en modo de prueba. El envío está deshabilitado.</p>}
+            <button className="action" disabled={busy||!review.canConfirm||review.minimumCents>review.totalCents} onClick={()=>submit('confirmar')}>
+              {busy?'Verificando…':uncertain?'Comprobar envío':demo?'Simular confirmación':'Confirmar pedido'}<Check size={19}/></button>
+            <button className="edit" disabled={busy||uncertain} onClick={()=>{preview(null);say('');open(false)}}>Volver a editar</button></>:
+            demo&&logged?<><p>En la tienda ingresarías con tu cuenta habilitada. Podés simular ese paso sin usar datos personales.</p>
+              <button className="action" onClick={()=>submit('revisar',true)}>Simular ingreso habilitado</button>
+              <button className="edit" onClick={()=>{login(false);open(false)}}>Seguir eligiendo</button></>:
+            <><p>Precios con IVA incluido. Envío aparte. Agregar productos no reserva stock.</p>
+              <button className="action" disabled={busy||uncertain||missing} onClick={()=>submit('revisar')}>
+                {busy?'Revisando…':'Revisar para confirmar'}<ChevronRight size={19}/></button>
+              <div className="privacy"><LockKeyhole size={14}/>Guardado en esta pestaña hasta 24 h.</div>
+              <button className="edit" disabled={busy||uncertain} onClick={()=>{save(fresh());say('');login(false)}}>Vaciar carrito</button></>}
+        </>}
+      </aside>
+    </div>
+    {(!!units||!!order)&&!drawer&&<button className="fixedCart" onClick={()=>open(true)}><ShoppingBag size={20}/>{order?'Ver resultado':'Ver carrito · '+count}<b>{order?'':priceSummary}</b></button>}
+  </main>;
+}

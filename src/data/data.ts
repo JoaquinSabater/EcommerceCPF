@@ -1,6 +1,8 @@
 import { db } from "./mysql";
 import { Articulo,categorias,ArticuloPedido,Pedido} from "@/types/types";
 import { RowDataPacket } from "mysql2";
+import type { PoolConnection } from "mysql2/promise";
+import type { DraftReceipt } from "@/lib/cartCheckout";
 
 export async function getArticulosPorSubcategoria(subcategoriaId: number, maxPrecioUsd?: number): Promise<Articulo[]> {
   let connection;
@@ -369,7 +371,9 @@ export interface ItemCarrito {
 export async function crearPedidoPreliminar(
   clienteId: number,
   itemsCarrito: any[],
-  observaciones?: string
+  observaciones?: string,
+  validateCart?: (connection: PoolConnection) => Promise<Omit<ItemCarrito,"modelo">[]>,
+  receipt?: DraftReceipt
 ): Promise<number> {
   let connection;
 
@@ -377,6 +381,15 @@ export async function crearPedidoPreliminar(
     connection = await db.getConnection();
     await connection.beginTransaction();
 
+    if (receipt) {
+      if (!validateCart) throw new Error('Falta validar la selección');
+      const confirmed = await receipt.find(connection);
+      if (confirmed !== null) {
+        await connection.commit();
+        return confirmed;
+      }
+    }
+    if (validateCart) itemsCarrito = await validateCart(connection);
     // console.log('🟡 === CREANDO PEDIDO PRELIMINAR DE CLIENTE ===');
     // console.log('Cliente ID:', clienteId);
     // console.log('Items:', itemsCarrito.length);
@@ -432,6 +445,7 @@ export async function crearPedidoPreliminar(
       }
     }
 
+    if (receipt) await receipt.save(connection, pedidoPreliminarId, itemsCarrito);
     await connection.commit();
     //console.log('🟢 === PEDIDO DE CLIENTE CREADO EXITOSAMENTE ===');
 

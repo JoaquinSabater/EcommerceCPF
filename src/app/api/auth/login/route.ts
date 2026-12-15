@@ -171,7 +171,8 @@ export async function POST(request: Request) {
 
     // ✅ Generar token JWT CON DISTRIBUIDOR (ESTRUCTURA CORREGIDA)
     const token = jwt.sign(
-      { 
+      {
+        authenticatedByPassword: true,
         id: cliente.id, // ✅ CORREGIDO: id en vez de clienteId
         cuil: cliente.cuit_dni,
         nombre: cliente.nombre,
