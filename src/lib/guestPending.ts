@@ -5,6 +5,7 @@ import {activeList,guestRows,isGuestSku,project,requireGuestLab} from './guestCa
 import {verifiedArmSeller} from './armMode';
 import {check,intent,mac,ref32,ref64,same,shape,valid,type Payload,type Draft} from './waDraft';
 import {normalizeGuestProfile,type GuestProfile} from './guestRegistration';
+import {enqueueNotice} from './guestNotices';
 
 type CX=PoolConnection;
 type Item={sku:string;cantidad:number};
@@ -160,6 +161,7 @@ async function register(cx:CX,v:Visitor,p:GuestProfile,seller:number,hash:string
   check(guard.length===1&&guard[0].estado==='pendiente','CHECK',409);
   await insert(cx,'INSERT INTO carrito_invitado_acuses(cart_id,cliente_id,huella,pedido_id) VALUES(UNHEX(?),?,UNHEX(?),?)',
     [v.attempt,customer,hash,order]);
+  await enqueueNotice(cx,order,'receipt');
   return {orderId:order,pending:true,stage:'pending',convertedLines:0,totalLines:q.lines.length};
 }
 

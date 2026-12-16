@@ -1,0 +1,17 @@
+.page{padding:clamp(12px,4vw,44px);min-height:100vh;background:#f4f6f9;color:#132642;font:15px/1.5 Arial,sans-serif}
+.page section{margin:0 auto;max-width:490px;background:white;padding:clamp(17px,4vw,32px);border:1px solid #e1e7ef;border-radius:18px;box-shadow:0 7px 18px #1326420b}
+.page h1{font-size:27px;letter-spacing:-.6px;font-weight:bold;margin:8px 0}
+.page h2{font-size:19px;font-weight:bold;margin-top:12px}
+.page .brand{font-weight:bold;color:#394e69;border-left:4px solid #fb711b;padding-left:10px}
+.page p,.page small{color:#40536b;display:block;margin:6px 0}
+.page p[role]{background:#e8f7f1;color:#164c42;padding:12px;border-radius:10px}
+.page p[role=alert]{background:#fff3ec;color:#882b16}
+.page label{display:block;margin:14px 0 0;font-weight:bold}
+.page input,.page form button,.page section>button{display:block;width:100%;border-radius:10px;min-height:46px;padding:10px;font:inherit;font-size:16px}
+.page input{border:1px solid #bac7d8;margin-top:4px;font-weight:400}
+.page form button,.page section>button{background:#ff751e;color:#1b150e;font-weight:bold;cursor:pointer;margin-top:20px}
+.page button:disabled{opacity:.7}
+.page button.back{background:#edf1f6;color:#162842;margin-top:10px}
+.page details{margin-top:16px}
+.page summary{font-weight:bold;cursor:pointer}
+.page li{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 0;border-bottom:1px solid #e1e7ef;font-size:14px;overflow-wrap:anywhere}

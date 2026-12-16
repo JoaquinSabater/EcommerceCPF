@@ -235,6 +235,9 @@ export default function Selection(){
       {order?<section className={styles.center} role="status">
         <CircleCheck size={44}/><h1>{pending?'Pedido preliminar':'Pedido recibido'} · Nº {order}</h1>
         <p>{pending?pendingNotice(stage):'Registramos tu pedido preliminar. Todavía no se reservó mercadería ni se realizó un cobro.'}</p>
+        {pending&&process.env.NEXT_PUBLIC_GUEST_NOTICES_V163==='1'&&
+          (stage?.stage==='pending'?<small>Al habilitar tu cuenta, revisá el correo para crear tu contraseña.</small>:
+            ['approved','partial','processed'].includes(stage?.stage??'')&&<a href="/invitado/activar">Consultar Mis pedidos</a>)}
       </section>:view==='loading'?<p className={styles.center} role="status">Consultando tu selección…</p>:
       view==='closed'?<section className={styles.center}><LockKeyhole size={34}/><h1>Enlace no disponible</h1><p>{tips.GONE}</p></section>:
       view==='failed'?<button disabled={busy} className={styles.secondary} onClick={()=>send('open')}>Recargar selección</button>:

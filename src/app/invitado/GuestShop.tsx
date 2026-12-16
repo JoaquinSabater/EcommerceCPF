@@ -447,6 +447,9 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         {(uncertain||recheck)&&!demo&&<a className="link" href="/admin/pedidos">Consultar Mis pedidos</a>}
         {order?<div className="empty" role="status"><Check size={33}/><h3>{demo?'Prueba completada':(guestOrder?'Pedido preliminar · Nº ':'Pedido recibido · Nº ')+order}</h3>
           <p>{demo?'No se envió ningún pedido.':guestOrder?pendingNotice(stage):'Registramos tu pedido preliminar para su procesamiento.'}</p>
+          {guestOrder&&process.env.NEXT_PUBLIC_GUEST_NOTICES_V163==='1'&&
+            (stage?.stage==='pending'?<small>Al habilitar tu cuenta, revisá el correo para crear tu contraseña.</small>:
+              ['approved','partial','processed'].includes(stage?.stage??'')&&<a className="link" href="/invitado/activar">Consultar Mis pedidos</a>)}
           <button className="link" onClick={()=>{if(guestOrder)sessionStorage.removeItem(recovery);markGuest(false);done(null);open(false)}}>Volver a la tienda</button></div>:
         !units?<div className="empty"><ShoppingBag size={35}/><h3>Tu carrito está vacío</h3><p>Agregá un artículo para empezar.</p></div>:
         <>

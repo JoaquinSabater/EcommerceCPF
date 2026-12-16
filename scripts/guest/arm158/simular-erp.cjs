@@ -6,6 +6,10 @@ const {randomBytes}=require('node:crypto');
 const {finalItems}=require('../whatsapp/arm/selecciones.json');
 const {validar,ver,corregir}=require('./validar.cjs');
 const {laboratorio,emitir}=require('../arm1510/solicitado.cjs');
+async function avisos(pool,order,channel,...stages){
+  if(process.env.GUEST_NOTICES_V163==='1')
+    await require('../notices163/banco.cjs').probar(pool,order,channel,['received',...stages]);
+}
 
 // Disponibilidad para otra cuenta. Ese valor se mide con ambas funciones
 // del banco, cuyas implementaciones requieren contraste en el ERP.
@@ -49,6 +53,8 @@ async function convertir(pool,preliminar,definitivo,skus){
     assert.equal(permisos.length,1);
     assert(permisos[0].estado==='aprobado'&&permisos[0].habilitado===1,'Falta aprobación o habilitación');
     await emitir(cx,preliminar,cliente_id,vendedor_id,lote,definitivo);
+    if(process.env.GUEST_NOTICES_V163==='1')
+      await require('../../../src/lib/guestNotices.ts').enqueueNotice(cx,preliminar,'conversion');
     await cx.commit();
     return true;
   }catch(e){await cx.rollback();throw e}
@@ -69,12 +75,14 @@ async function probarCompleto(pool,preliminar,canal,verEstado,antes){
   };
   await medir(pool,antes,0,'ingreso');
   assert.equal((await enviar(voto(actores[0]))).estado,'pendiente');
+  await avisos(pool,preliminar,canal);
   await medir(pool,antes,0,'una firma');
   const segundo=voto(actores[1]);
   const paralelo=await Promise.all([enviar(segundo),enviar(segundo)]);
   assert.equal(paralelo.filter(r=>r.repetida).length,1);
   const {emision}=paralelo.find(r=>!r.repetida);
   assert.equal(emision.estado,'solicitado');
+  await avisos(pool,preliminar,canal,'complete');
   await medir(pool,antes,20,'dos firmas y solicitado único');
   assert.deepEqual(await sql('SELECT id,estado FROM pedidos WHERE cliente_id=?',[cliente_id]),[emision]);
   assert.deepEqual(await sql('SELECT definitivo_id FROM arm_pedidos_definitivos WHERE pedido_id=?',[preliminar]),[{definitivo_id:emision.id}]);
@@ -150,6 +158,7 @@ async function probarParciales(pool,preliminar,canal,verEstado,antes){
   await assert.rejects(habilitar(),{code:'ER_SIGNAL_EXCEPTION'});
   await assert.rejects(parte1(),/Falta aprobación o habilitación/);
   assert.equal((await aprobar(responsables[0])).estado,'pendiente');
+  await avisos(pool,preliminar,canal);
   await medir(pool,antes,0,'una firma');
   await assert.rejects(habilitar(),{code:'ER_SIGNAL_EXCEPTION'});
   await assert.rejects(parte1(),/Falta aprobación o habilitación/);
@@ -165,6 +174,7 @@ async function probarParciales(pool,preliminar,canal,verEstado,antes){
     assert.deepEqual(await sql('SELECT habilitado FROM clientes WHERE id=?',[cliente]),[{habilitado:1}]);
     await comprobar(0);
     await medir(pool,antes,0,'dos firmas y retención');
+    await avisos(pool,preliminar,canal,'retained');
     await verEstado('aprobado');
   }finally{
     await sql("UPDATE articulos SET precio_venta=? WHERE codigo_interno='PROTEC20'",[ultimo.precio_venta]);
@@ -173,6 +183,7 @@ async function probarParciales(pool,preliminar,canal,verEstado,antes){
   assert.deepEqual(reintentos.sort(),[false,true]);
   await comprobar(12);
   await medir(pool,antes,12,'primera tanda');
+  await avisos(pool,preliminar,canal,'retained','partial');
   await verEstado('parcial');
   await assert.rejects(convertir(pool,preliminar,segundo,codigos.slice(11)),/renglones procesados/);
   // El artículo ya procesado se agota. En el segundo grupo se agota el último
@@ -182,12 +193,14 @@ async function probarParciales(pool,preliminar,canal,verEstado,antes){
   try{
     await stock(a.sku,0);await stock(b.sku,0);
     await assert.rejects(parte2(),{code:'ER_SIGNAL_EXCEPTION'});
+    await avisos(pool,preliminar,canal,'retained','partial');
     await comprobar(12);
     await stock(b.sku,b.fisico);
     assert.equal(await parte2(),true);
     assert.equal(await parte2(),false);
     assert.equal(await parte1(),false);
     await comprobar(20);
+    await avisos(pool,preliminar,canal,'retained','partial','complete');
     await verEstado('completo');
   }finally{
     await stock(a.sku,a.fisico);await stock(b.sku,b.fisico);
