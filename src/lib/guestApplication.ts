@@ -4,6 +4,7 @@ import {verifyAuth,isAdmin} from './auth';
 import {accountEnabled,activeAccount} from './guestSession';
 import {reviewGuest,confirmGuest,GuestIssue} from './guestOrder';
 import {db} from '@/data/mysql';
+import {erpAccount,erpMode,ErpIssue} from './erp168';
 import {guestDifferences} from './guestDifferences';
 
 const response=(status:number,data:unknown)=>Response.json(data,{status,headers:{
@@ -40,6 +41,7 @@ export async function handleGuest(req:NextRequest,checkout:boolean){
   if(req.method!=='POST'||req.headers.get('origin')!==origin||
      (req.headers.has('sec-fetch-site')&&req.headers.get('sec-fetch-site')!=='same-origin')) return response(403,{code:'ORIGIN'});
   try {
+    const viaErp=erpMode();
     const modern=accountEnabled();
     const legacy=modern?null:verifyAuth(req);
     const account=modern?await activeAccount(db,req,key):null;
@@ -51,6 +53,22 @@ export async function handleGuest(req:NextRequest,checkout:boolean){
     const policy={key:createHmac('sha256',key).update('cpf/guest-checkout/v1:'+origin).digest(),
       first:minimum(process.env.GUEST_FIRST_MIN_CENTS),repeat:minimum(process.env.GUEST_REPEAT_MIN_CENTS)};
     if(policy.first!==20000 || policy.repeat!==0) throw new GuestIssue('CHECK');
+    if(viaErp){
+      if(!account)return response(403,{code:'ACCOUNT'});
+      const fields=checkout?['cartId','items','proof','expires']:['cartId','items','previousCents'];
+      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!fields.includes(k))||
+         !fields.every(k=>k==='previousCents'||Object.hasOwn(body,k)))throw new GuestIssue('INVALID');
+      const input={channel:'web' as const,customerId:account.id,cartId:body.cartId,items:body.items};
+      if(checkout){
+        const beforeConfirm=async()=>{
+          const live=await activeAccount(db,req,key);
+          if(!live||live.id!==account.id||live.account!==account.account)throw new ErpIssue('ACCOUNT',403);
+        };
+        return response(200,await erpAccount({...input,action:'confirm',proof:body.proof,expires:body.expires},{...policy,beforeConfirm}));
+      }
+      const result=await erpAccount({...input,action:'review',previousCents:body.previousCents},policy);
+      return response(200,'orderId' in result?result:{...result,canConfirm:result.canConfirm&&process.env.GUEST_CART_CHECKOUT==='1'});
+    }
     if(checkout)return response(200,await confirmGuest(user.id,body,policy,account?async cx=>{
       const live=await activeAccount(cx,req,key,true);
       if(!live||live.id!==account.id||live.account!==account.account)throw new GuestIssue('ACCOUNT');
@@ -88,6 +106,7 @@ export async function handleGuest(req:NextRequest,checkout:boolean){
     }
     return response(200,{...result,canConfirm});
   } catch(e) {
+    if(e instanceof ErpIssue)return response(e.status,{code:e.code,differences:e.differences});
     if(e instanceof GuestIssue) return response(e.code==='ACCOUNT'?403:e.code==='INVALID'?400:409,{code:e.code,sku:e.sku});
     return response(503,{code:'UNAVAILABLE'});
   }

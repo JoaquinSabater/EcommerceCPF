@@ -19,7 +19,7 @@ function banco(n=20){
     if(name==='@/data/mysql')return {db};
     if(name==='@/data/data')return {crearPedidoPreliminar:()=>{throw Error('No debe guardar pedidos')}};
     if(name==='./auth')return {verifyAuth:()=>({authenticated:true,user:{id:37,authenticatedByPassword:true}}),isAdmin:()=>false};
-    assert(/^\.\/(?:guest[A-Za-z]+|guestRanking164|armMode|cartStore|resolveCartDraft|catalog(?:Search|Index))$/.test(name));
+    assert(/^\.\/(?:guest[A-Za-z]+|guestRanking164|erp168|erpTransport168|armMode|cartStore|resolveCartDraft|catalog(?:Search|Index))$/.test(name));
     const file=join(__dirname,'../../../src/lib',name+'.ts');
     const out=ts.transpileModule(readFileSync(file,'utf8'),{compilerOptions:{
       target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,
@@ -39,7 +39,7 @@ function banco(n=20){
     return {item_id:id,approved,tag:hash(approved)};
   };
   const sheets=articles.map(row=>edit(row.item_id,'lente'));
-  const flags={alta_verificada:1,condiciones_verificadas:1,revision:2,auth_id:2,vendedor_id:1,
+  const flags={alta_verificada:1,condiciones_verificadas:1,revision:2,auth_id:2,vendedor_id:1,tecnico:0,
     referencia:'solo-prueba',vence:Date.now()+3300000,recompra_verificada:0};
   const data={env,load,articles,items,stocks,sheets,edit,flags,list:lista(articles),reads:0,bySku:0,stockReads:0};
   const db={async execute(sql,args){
@@ -48,6 +48,7 @@ function banco(n=20){
     assert.match(sql,/^SELECT/);
     if(sql.startsWith('SELECT DATABASE()'))return [[{base:'cpf_carrito_ensayo',sin_red:1}]];
     if(sql.includes('carrito_invitado_lista_arm'))return [[data.list]];
+    if(sql.includes('FROM information_schema.tables')&&sql.includes('carrito_recompra_acuses'))return [[]];
     if(sql.includes('FROM carrito_invitado_acuses'))return [data.prior??[]];
     if(sql.includes('FROM clientes c WHERE'))return [args[0]===37?[{id:37}]:[]];
     if(sql.includes('FROM carrito_invitado_habilitacion'))return [[flags]];

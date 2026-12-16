@@ -5,12 +5,14 @@ import {acceptStock} from './guestStock';
 import {getRateLimiter} from './rate-limit';
 import {armSeller} from './armMode';
 import {createHmac,randomInt} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {NextRequest,NextResponse} from 'next/server';
 import type {PoolConnection,RowDataPacket} from 'mysql2/promise';
 import {db} from '@/data/mysql';
 import {POST as signIn} from '@/app/api/auth/login/route';
 import {verifyAuth,isAdmin} from './auth';
-import {accountEnabled,activeAccount,cookie165} from './guestSession';
+import {accountEnabled,accountRow,activeAccount,cookie165} from './guestSession';
+import {erpAccount,erpMode,ErpIssue} from './erp168';
 import {activeList,isGuestSku,requireGuestLab,guestRows,project} from './guestCatalog';
 import {confirmGuest,reviewGuest,requireArmFirst,type ArmFirst} from './guestOrder';
 import {captureOpportunity,requestOpportunity,opportunityStatus,bindOpportunity,
@@ -24,12 +26,35 @@ const headers={'Cache-Control':'private, no-store, max-age=0','Referrer-Policy':
 const reply=(data:unknown,status=200)=>NextResponse.json(data,{status,headers});
 function failure(e:unknown){
   if(e instanceof Problem)return reply({code:e.code},e.status);
+  if(e instanceof ErpIssue)return reply({code:e.code,differences:e.differences},e.status);
   const code=(e as {code?:string})?.code;
   if(code && ['CHANGED','INVALID','EXPIRED','CHECK','ACCOUNT','MINIMUM','USED','LEGACY'].includes(code))
     return reply({code},code==='INVALID'?400:code==='ACCOUNT'?403:409);
   return reply({code:'UNAVAILABLE'},503);
 }
 const digitalEnabled=()=>process.env.GUEST_ARM_V156==='1';
+const waPolicy=(key:string,hash:string)=>({key:Buffer.from(mac(key,'wa/checkout',hash),'hex'),first:20000,repeat:0});
+function accountInput(d:Draft) {
+  const s=d.state;
+  check(valid(s.accountId)&&!s.arm&&!s.pendingId,'ACCOUNT',403);
+  return {channel:'whatsapp' as const,customerId:s.accountId,cartId:s.intent,
+    items:s.items.map(({sku,cantidad})=>({sku,cantidad})),
+    link:{series:d.serie,version:s.version,...(s.existingFrom?{prospectId:s.existingFrom}:{})}};
+}
+// Fuera de la transacción local se consulta el ERP. Antes de escribir de nuevo
+// se compara el borrador completo, incluida cualquier renovación o revocación.
+async function unchanged(cx:PoolConnection,series:string,prior:Draft|null) {
+  const latest=await findDraft(cx,'serie',series);
+  check(isDeepStrictEqual(latest,prior),'STALE',409);
+}
+function assertIdle(s:State){
+  check(!s.sendingUntil||s.sendingUntil<=Date.now(),'ERP_PENDING',409);
+}
+async function accountStatus(d:Draft,key:string) {
+  const {orderId}=await erpAccount({...accountInput(d),action:'status'},waPolicy(key,d.enlace));
+  if(!orderId)assertIdle(d.state);
+  return orderId??undefined;
+}
 function firstCheck(arm?:ArmFirst){
   if(!arm)return undefined;
   return (cx:Pick<PoolConnection,'execute'>,id:number)=>requireArmFirst(cx,id,arm);
@@ -117,11 +142,12 @@ export async function armSelection(req:NextRequest){
     if(action==='register')check(digitalEnabled(),'OFF',404);
     shape(payload,base.concat(action==='issue'?(digital?['accountId','items','capture']:['accountId','items']):
       action==='register'?['capture']:action==='bind'?['accountId']:action==='renew'?['generation']:[]));
-    return await transaction(db,async cx=>{
+    const outcome=await transaction(db,async cx=>{
       const now=Date.now();
       const old=await findDraft(cx,'serie',series);
       if(old){
         check(old.titular===subject,'GONE',404);
+        if(old.state.erp168&&action!=='revoke')check(erpMode(),'ERP_UNAVAILABLE',503);
         if(old.state.arm&&action!=='revoke')check(digitalEnabled(),'OFF',404);
       }
       if(action==='register'){
@@ -156,9 +182,30 @@ export async function armSelection(req:NextRequest){
             return link(old);
           }
           check(revision>old.state.revision,'STALE',409);
-          check(!(await receipt(cx,old.state)),'USED',409);
+          if(!old.state.erp168)check(!(await receipt(cx,old.state)),'USED',409);
           // Una nueva cotización no puede pisar una edición del cliente.
           check(!old.state.edited&&!old.state.signup&&old.state.accountId===accountId,'MERGE',409);
+        }
+        const d:Draft={serie:series,titular:subject,enlace:'',state:{revision,version:1,items,accountId,arm,
+          signup:false,edited:false,issued,expires:now+DAY,until:now+7*DAY,generation:1,intent:intent()}};
+        d.enlace=sha(reference(key,d));
+        if(accountId!==null&&erpMode()){
+          d.state.erp168=true;
+          if(old){
+            d.state.intent=old.state.intent;
+            d.state.version=old.state.version+1;
+          }
+          return async()=>{
+            if(old)check(!(await accountStatus(old,key)),'USED',409);
+            const quote=await erpAccount({...accountInput(d),action:'review',
+              previousCents:items.map(i=>i.unitCents)},waPolicy(key,d.enlace));
+            check(!('orderId' in quote),'USED',409);
+            await transaction(db,async tx=>{
+              await unchanged(tx,series,old);
+              await persist(tx,d,!old);
+            });
+            return link(d);
+          };
         }
         if(accountId!==null)await enabled(cx,accountId);
         const list=await activeList(cx);
@@ -181,9 +228,6 @@ export async function armSelection(req:NextRequest){
               Number(row.step)===list.prices.get(i.sku)?.step;
           }),'CHANGED',409);
         }
-        const d:Draft={serie:series,titular:subject,enlace:'',state:{revision,version:1,items,accountId,arm,
-          signup:false,edited:false,issued,expires:now+DAY,until:now+7*DAY,generation:1,intent:intent()}};
-        d.enlace=sha(reference(key,d));
         await persist(cx,d,!old);
         return link(d);
       }
@@ -194,9 +238,15 @@ export async function armSelection(req:NextRequest){
         return reply({revoked:true});
       }
       check(!s.revoked&&s.until>now,'GONE',404);
-      if(action==='status')return reply({revision,generation:s.generation,signup:s.signup,bound:!!s.accountId,
-        edited:s.edited,received:!!await receipt(cx,s),expires:s.expires,
-        opportunity:s.arm?await opportunityStatus(cx,series,subject):undefined});
+      if(action==='status'){
+        const data={revision,generation:s.generation,signup:s.signup,bound:!!s.accountId,edited:s.edited,expires:s.expires};
+        if(s.accountId&&!s.arm&&erpMode()){
+          if(!s.erp168&&await receipt(cx,s))return reply({...data,received:true});
+          return async()=>reply({...data,received:!!await accountStatus(old,key)});
+        }
+        return reply({...data,received:!!await receipt(cx,s),
+          opportunity:s.arm?await opportunityStatus(cx,series,subject):undefined});
+      }
       if(action==='renew'){
         check(payload.generation===s.generation,'STALE',409);
         s.generation++;s.expires=Math.min(s.until,now+DAY);delete s.otp;
@@ -222,15 +272,22 @@ export async function armSelection(req:NextRequest){
           await checkReceiptOwner(cx,old,orderId);
           return reply({bound:true});
         }
+        check(!erpMode(),'LEGACY',409);
         armSeller();
         const grant=await requireArmFirst(cx,accountId,{series,subject});
         check(!s.accountId||s.arm.authId===grant.auth_id,'ACCOUNT',403);
         await bindOpportunity(cx,series,subject,accountId);
         s.arm.authId=grant.auth_id;
+      }else if(erpMode()){
+        // El alta sin oportunidad asociada corresponde al circuito anterior.
+        // No crear por esta vía una cuenta nueva ni eludir la validación CRM.
+        check(s.erp168&&s.accountId===accountId,'ACCOUNT',403);
+        return async()=>{await accountStatus(old,key);return reply({bound:true})};
       }else await enabled(cx,accountId);
       if(!s.accountId){s.accountId=accountId;s.version++;delete s.otp;await persist(cx,old)}
       return reply({bound:true});
     });
+    return typeof outcome==='function'?await outcome():outcome;
   }catch(e){return failure(e)}
 }
 
@@ -261,7 +318,7 @@ function view(s:State,orderId?:number,progress?:Awaited<ReturnType<typeof guestS
     pending:s.pendingId?true:undefined,...progress,
     digital:s.arm?true:undefined});
 }
-async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
+function editInput(s:State,items:unknown){
   check(Array.isArray(items)&&items.length&&items.length<=250);
   const previous=new Map(s.items.map(item=>[item.sku,item]));
   const unique=new Set<string>(),refresh:string[]=[];
@@ -270,6 +327,7 @@ async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
     const {sku,cantidad,unitCents}=x;
     check(isGuestSku(sku)&&!unique.has(sku)&&valid(cantidad)&&cantidad<=9999);
     unique.add(sku);
+    check(unitCents===undefined||valid(unitCents)&&unitCents<=2147483647);
     const before=previous.get(sku);
     if(!before||unitCents!==undefined&&unitCents!==before.unitCents){
       check(s.accountId,'ACCOUNT',403);
@@ -277,6 +335,10 @@ async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
     }
     return {sku,cantidad,unitCents};
   });
+  return {requested,previous,refresh};
+}
+async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
+  const {requested,previous,refresh}=editInput(s,items);
   const prices=refresh.length?await guestAdditional(cx,s.accountId!,refresh,firstCheck(arm)):[];
   const fresh=new Map(prices.map(p=>[p.sku,p]));
   const next:Line[]=requested.map(({sku,cantidad,unitCents})=>{
@@ -287,6 +349,89 @@ async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
   });
   s.items=parseItems(next,250);
   s.edited=true;s.intent=intent();s.until=Date.now()+7*DAY;s.version++;
+}
+
+// 1.6.8 · La tienda conserva la selección. No decide la habilitación, el
+// vendedor, el stock ni las condiciones, y tampoco registra el pedido.
+async function existingAccount(req:NextRequest,key:string,d:Draft,b:Payload,login:boolean,webSession:boolean){
+  const s=d.state;
+  const input=accountInput(d);
+  const policy=waPolicy(key,d.enlace);
+  const action=b.action;
+  if(action==='open'||action==='login'){
+    const res=view(s,await accountStatus(d,key));
+    return login?session(key,d,res):res;
+  }
+  check(s.version===b.version,'STALE',409);
+  check(action==='review'||action==='save'||action==='confirm','ACCOUNT',403);
+  // Incluso con una URL renovada o después de una respuesta perdida se usa
+  // el mismo identificador que en la revisión. Sólo un estado vacío habilita cambios.
+  if(action!=='review'||s.sendingUntil){
+    const orderId=await accountStatus(d,key);
+    if(orderId)return reply({orderId,recovered:true});
+  }
+  if(action==='review')
+    return reply(await erpAccount({...input,action,previousCents:s.items.map(i=>i.unitCents)},policy));
+  const revalidate=async(tx:PoolConnection,expected:Draft)=>{
+    await unchanged(tx,d.serie,expected);
+    live(expected);
+    if(webSession)check((await activeAccount(tx,req,process.env.JWT_SECRET!,true))?.id===s.accountId,'ACCOUNT',403);
+    else check(established(req,key,d)&&(await accountRow(tx,input.customerId,true))?.id===s.accountId,'ACCOUNT',403);
+  };
+  const store=async(next:Draft)=>transaction(db,async tx=>{
+    await revalidate(tx,d);
+    await persist(tx,next);
+  });
+  if(action==='save'){
+    const {requested,previous,refresh}=editInput(s,b.items);
+    const version=s.version+1;
+    const fresh=new Map<string,Line>();
+    if(refresh.length){
+      const quote=await erpAccount({...input,action:'review',link:{...input.link,version},
+        items:requested.map(({sku,cantidad})=>({sku,cantidad}))},policy);
+      if('orderId' in quote)return reply(quote);
+      const accepted=new Set(refresh);
+      for(const row of quote.lines)if(accepted.has(row.sku))
+        fresh.set(row.sku,{sku:row.sku,cantidad:row.cantidad,unitCents:row.cents,title:row.title});
+    }
+    const items=parseItems(requested.map(({sku,cantidad,unitCents})=>{
+      const ref=fresh.get(sku)??previous.get(sku);
+      check(ref&&(unitCents===undefined||unitCents===ref.unitCents),'CHANGED',409);
+      return {...ref,cantidad};
+    }),250);
+    const next={...s,items,version,edited:true,until:Date.now()+7*DAY};
+    delete next.sendingUntil;
+    await store({...d,state:next});
+    return view(next);
+  }
+
+  check(process.env.GUEST_CART_CHECKOUT==='1','OFF',404);
+  // No mantener una conexión ni un bloqueo SQL mientras responde el conector.
+  // Si se interrumpe el proceso, al vencer el cerrojo se exige consultar el estado.
+  const sendingUntil=Date.now()+30000;
+  const sending={...d,state:{...s,sendingUntil}};
+  await store(sending);
+  const beforeConfirm=()=>transaction(db,async tx=>{
+    await revalidate(tx,sending);
+    check(sendingUntil>Date.now(),'STALE',409);
+  });
+  let uncertain=false;
+  try{
+    return reply(await erpAccount({...input,action:'confirm',proof:b.proof,expires:b.expires},{...policy,beforeConfirm}));
+  }catch(e){
+    // Un estado vacío puede preceder a un acuse tardío. Durante esos 30 s
+    // sólo un pedido ya registrado permite salir del estado pendiente.
+    uncertain=!(e instanceof Problem||e instanceof ErpIssue)||e.code==='ERP_PENDING'||e.status>=500;
+    throw e;
+  }finally{
+    if(!uncertain)await transaction(db,async tx=>{
+      const current=await findDraft(tx,'serie',d.serie);
+      if(current&&current.state.intent===s.intent&&current.state.sendingUntil===sendingUntil){
+        current.state.sendingUntil=Date.now();
+        await persist(tx,current);
+      }
+    });
+  }
 }
 
 const guestFields:Record<string,string[]>={guestReview:['profile'],guestConfirm:['profile','expires','proof','accepted'],guestStatus:[],
@@ -357,7 +502,7 @@ export async function customerSelection(req:NextRequest){
     }
     const loginId=action==='login'?await authenticate(req,b):undefined;
     const hash=sha(ref);
-    const policy={key:Buffer.from(mac(key,'wa/checkout',hash),'hex'),first:20000,repeat:0};
+    const policy=waPolicy(key,hash);
     const outcome=await transaction(db,async cx=>{
       const d=await findDraft(cx,'enlace',hash);
       live(d);
@@ -367,22 +512,41 @@ export async function customerSelection(req:NextRequest){
         // Sólo después de verificar el enlace por código y la contraseña de la cuenta.
         check(s.arm&&!s.pendingId&&!s.accountId&&!s.signup&&established(req,key,d),'ACCOUNT',403);
         check(s.version===b.version,'STALE',409);
-        const row=await activeAccount(cx,req,process.env.JWT_SECRET!,true);
-        check(row&&row.doc.length===11,'ACCOUNT',403);
-        const [match]=await cx.execute<RowDataPacket[]>(`SELECT r.id FROM arm_oportunidades o
+        const prospectId=s.arm.prospectId;
+        const identify=async(tx:PoolConnection)=>{
+          const row=await activeAccount(tx,req,process.env.JWT_SECRET!,true);
+          check(row&&row.doc.length===11,'ACCOUNT',403);
+          const [match]=await tx.execute<RowDataPacket[]>(`SELECT r.id FROM arm_oportunidades o
           JOIN arm_mapa_crm m ON m.prospecto_id=o.prospecto_id JOIN prospectos r ON r.id=m.crm_id
           WHERE o.serie=? AND o.titular=? AND o.prospecto_id=? AND o.canal='whatsapp' AND o.captador='ARM_CAPTACION_DIGITAL'
             AND o.cliente_id IS NULL AND o.pedido_id IS NULL AND o.solicitada=0 AND r.convertido=0 AND r.vendedor_id=?
             AND REGEXP_REPLACE(r.cuit,'[^0-9]','')=? AND NOT EXISTS (SELECT 1 FROM clientes c WHERE c.prospecto_id=r.id)
             AND NOT EXISTS (SELECT 1 FROM pedido_preliminar p WHERE p.prospecto_id=r.id) FOR UPDATE`,
-          [d.serie,d.titular,s.arm.prospectId,armSeller(),row.doc]);
-        check(match.length===1&&!(await receipt(cx,s)),'ACCOUNT',403);
-        await enabled(cx,row.id);
+            [d.serie,d.titular,prospectId,armSeller(),row.doc]);
+          check(match.length===1&&!(await receipt(tx,s)),'ACCOUNT',403);
+          return row.id;
+        };
+        const id=await identify(cx);
         // Nunca cambiar la ficha, el vendedor ni atribuir una venta nueva al captador.
-        s.existingFrom=s.arm.prospectId;delete s.arm;delete s.otp;
-        s.accountId=row.id;s.version++;s.edited=true;
-        await persist(cx,d);
-        return view(s);
+        const next={...s,existingFrom:prospectId,accountId:id,version:s.version+1,edited:true};
+        delete next.arm;delete next.otp;
+        if(erpMode()){
+          next.erp168=true;
+          const linked={...d,state:next};
+          return async()=>{
+            const orderId=await accountStatus(linked,key);
+            await transaction(db,async tx=>{
+              await unchanged(tx,d.serie,d);
+              live(d);
+              check(established(req,key,d)&&await identify(tx)===id,'ACCOUNT',403);
+              await persist(tx,linked);
+            });
+            return view(next,orderId);
+          };
+        }
+        await enabled(cx,id);
+        await persist(cx,{...d,state:next});
+        return view(next);
       }
       if(s.existingFrom)check(accountEnabled(),'OFF',404);
       // La sesión clásica nunca reemplaza el código de un enlace de prospecto.
@@ -417,6 +581,22 @@ export async function customerSelection(req:NextRequest){
         }
         return reply(result);
       }
+      if(s.accountId&&!s.arm&&(s.erp168||erpMode())){
+        check(erpMode(),'ERP_UNAVAILABLE',503);
+        if(current.user||req.cookies.has(cookie165))check(webUser?.id===s.accountId,'ACCOUNT',403);
+        else check((await accountRow(cx,s.accountId,true))?.id===s.accountId,'ACCOUNT',403);
+        if(!s.erp168){
+          // Nunca reenviar al ERP una selección cerrada con el circuito anterior.
+          const prior=await receipt(cx,s);
+          if(prior){
+            const res=view(s,prior);
+            return loginId?session(key,d,res):res;
+          }
+          s.erp168=true;
+          await persist(cx,d);
+        }
+        return ()=>existingAccount(req,key,d,b,!!loginId,!!webUser);
+      }
       const orderId=await receipt(cx,s);
       if(s.pendingId){
         check(action==='open','USED',409);
@@ -426,6 +606,7 @@ export async function customerSelection(req:NextRequest){
       if(s.accountId&&s.arm){
         if(orderId)await checkReceiptOwner(cx,d,orderId);
         else{
+          check(!erpMode(),'LEGACY',409);
           armSeller();
           const {serie:series,titular:subject}=d;
           const accountId=s.accountId;
@@ -468,6 +649,7 @@ export async function customerSelection(req:NextRequest){
       check(action==='confirm'&&process.env.GUEST_CART_CHECKOUT==='1','OFF',404);
       return {id,selection,arm,webSession:!!webUser};
     });
+    if(typeof outcome==='function')return await outcome();
     if(outcome instanceof Response)return outcome;
     const {id,selection,arm}=outcome;
     // Comprobar de nuevo bajo el bloqueo de la misma transacción que crea el acuse.

@@ -1,6 +1,7 @@
 'use client';
 import GuestCheckout from '../GuestCheckout';
 import {useGuestAccount,ExistingCustomer} from '../GuestAccount';
+import {completeReview,erpEnabled,needsStatus,pendingMessage,stockMessage,unavailableMessage,usedMessage} from '../accountRecovery168';
 import {QuickProgress} from '../QuickAdvice';
 import {Price,RateNotice} from '../GuestMoney';
 import {pendingNotice,pendingRequest,type Progress} from '../pendingRequest';
@@ -19,6 +20,8 @@ type Review={proof:string;expires:number;minimumCents:number;totalCents:number;c
 type Action='open'|'useAccount'|'login'|'verify'|'save'|'signup'|'review'|'confirm';
 const valid=(qty:string)=>/^[1-9]\d{0,3}$/.test(qty);
 const tips:Record<string,string>={
+  ERP_UNAVAILABLE:unavailableMessage,
+  STOCK:stockMessage,
   CHECK:'No pudimos validar todos los datos. Revisá los códigos o consultanos por WhatsApp.',
   ACCOUNT:'Necesitás una cuenta habilitada para confirmar. Consultanos por WhatsApp.',
   LEGACY:'Encontramos un pedido anterior para revisar. Conservamos tu selección. Consultanos por WhatsApp antes de volver a confirmar.',
@@ -37,6 +40,7 @@ const editable=(draft:Draft):Edit[]=>draft.items.map(row=>({...row,quantity:Stri
 
 export default function Selection(){
   const link=useRef('');
+  const viaErp=erpEnabled();
   const [checkout,showCheckout]=useState(false);
   const [pending,setPending]=useState(false);
   const [stage,setStage]=useState<Progress>();
@@ -79,6 +83,7 @@ export default function Selection(){
   }
   async function send(action:Action,fields:Record<string,unknown>={}){
     if(running.current)return;
+    if(viaErp&&blocked==='uncertain'&&action!=='open')return;
     if(!link.current||location.hash!=='#'+link.current){clear();setView('closed');return}
     running.current=true;
     setBusy(true);setAlert('');setNotice('');
@@ -97,6 +102,21 @@ export default function Selection(){
       if(res.status===404||data.code==='GONE'){clear();setView('closed');return}
       if(!res.ok){
         setReview(null);
+        if(viaErp&&(needsStatus(res.status,data.code,action==='confirm')||blocked==='uncertain')){
+          setBlocked('uncertain');setAlert(data.code==='USED'?usedMessage:pendingMessage);
+          if(!draft)setView('failed');
+          return;
+        }
+        if(viaErp&&data.code==='ERP_UNAVAILABLE'){
+          if(!draft)setView('failed');
+          setAlert(unavailableMessage);return;
+        }
+        if(viaErp&&action==='save'&&data.code==='CHANGED'&&rows.some(row=>row.accepted!=null)){
+          // El importe aceptado ya no está vigente. Conservar los artículos y las cantidades.
+          setRows(prior=>prior.map(row=>({...row,accepted:undefined})));setDifferences([]);
+          setAlert('La selección volvió a cambiar. Guardá las cantidades y revisá el pedido para ver los precios vigentes.');
+          return;
+        }
         if(data.code==='USED'){
           setBlocked('uncertain');setAlert('Ya se procesó esta selección. Comprobá el pedido para ver el resultado.');return;
         }
@@ -115,6 +135,7 @@ export default function Selection(){
       if(action==='confirm')throw Error();
       if(action==='review'){
         find('');
+        if(viaErp&&(!draft||!completeReview(data,draft.items)))throw Error();
         if(!Array.isArray(data.lines)||!data.proof||!data.lines.length||!Number.isSafeInteger(data.totalCents))throw Error();
         setReview(data);setDifferences([]);return;
       }
@@ -124,7 +145,10 @@ export default function Selection(){
       if(action==='open'&&blocked==='uncertain')setNotice('No hay un pedido registrado para esta selección. Revisala antes de confirmar.');
     }catch{
       setReview(null);
-      if(action==='confirm'){
+      if(viaErp&&(action==='confirm'||blocked==='uncertain')){
+        setBlocked('uncertain');setAlert(pendingMessage);
+        if(!draft)setView('failed');
+      }else if(action==='confirm'){
         setBlocked('uncertain');setAlert('Perdimos la conexión al confirmar. Comprobá el pedido antes de volver a editar.');
       }else if(action==='save'||action==='signup'||action==='useAccount'){
         setBlocked('stale');setAlert('No pudimos comprobar si se guardaron los cambios. Recargá la selección antes de continuar.');
@@ -138,7 +162,8 @@ export default function Selection(){
   }
 
   useEffect(()=>{
-    // La referencia no se pasa por URL al servidor ni se guarda en el carrito general.
+    // Al recargar, open verifica el estado de esta referencia antes de permitir edición.
+    // El enlace sólo viaja en el cuerpo y nunca se copia al carrito ni al almacenamiento.
     const hash=location.hash;
     if(!/^#[0-9a-f]{64}$/.test(hash))setView('closed');
     else{link.current=hash.slice(1);void send('open')}
@@ -256,7 +281,8 @@ export default function Selection(){
             ['approved','partial','processed'].includes(stage?.stage??'')&&<a href="/invitado/activar">Consultar Mis pedidos</a>)}
       </section>:view==='loading'?<p className={styles.center} role="status">Consultando tu selección…</p>:
       view==='closed'?<section className={styles.center}><LockKeyhole size={34}/><h1>Enlace no disponible</h1><p>{tips.GONE}</p></section>:
-      view==='failed'?<button disabled={busy} className={styles.secondary} onClick={()=>send('open')}>Recargar selección</button>:
+      view==='failed'?<button disabled={busy} className={styles.secondary} onClick={()=>send('open')}>
+        {blocked==='uncertain'?'Comprobar mi pedido':'Recargar selección'}</button>:
       view==='login'?<section className={styles.locked}>
         <h1>Tu selección de WhatsApp</h1>
         <p>Para ver los artículos y los precios, verificá tu identidad.</p>
@@ -290,7 +316,7 @@ export default function Selection(){
             review?<>
               <p>Envío aparte. Confirmar genera un pedido preliminar sin cobro ni reserva de stock.</p>
               {review.totalCents<review.minimumCents&&<p className={styles.alert}>Te faltan <Price cents={review.minimumCents-review.totalCents} inline/> para el mínimo.</p>}
-              {!review.canConfirm&&<p>La confirmación está deshabilitada.</p>}
+              {!review.canConfirm&&(!viaErp||review.totalCents>=review.minimumCents)&&<p>La confirmación está deshabilitada.</p>}
               <button className={styles.primary} disabled={busy||!review.canConfirm||review.totalCents<review.minimumCents}
                 onClick={()=>send('confirm',{version,proof:review.proof,expires:review.expires})}>Confirmar pedido<Check size={18}/></button>
               <button disabled={busy} className={styles.secondary} onClick={()=>setReview(null)}>Volver a editar</button>
@@ -359,9 +385,9 @@ export default function Selection(){
                 </fieldset>}
                 {issues.map(d=><div className={styles.problem} key={d.kind}>
                   {d.kind==='price'&&d.unitCents!=null?
-                    <button disabled={busy||!!blocked||row.accepted!=null} className={styles.secondary}
+                    <button disabled={busy||!!blocked||row.accepted===d.unitCents} className={styles.secondary}
                       aria-label={'Aceptar precio de '+row.sku} onClick={()=>update(row.sku,{accepted:d.unitCents})}>
-                      {row.accepted!=null?'Precio aceptado':<Price cents={d.unitCents} inline prefix="Aceptar " suffix=" c/u"/>}
+                      {row.accepted===d.unitCents?'Precio aceptado':<Price cents={d.unitCents} inline prefix="Aceptar " suffix=" c/u"/>}
                     </button>:differenceText(d)}
                 </div>)}
               </article>

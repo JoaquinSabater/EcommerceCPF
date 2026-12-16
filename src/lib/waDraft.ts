@@ -14,6 +14,10 @@ export type State={
   pendingId?:number;
   // Prospecto de origen de una selección retomada por un cliente ya activo.
   existingFrom?:number;
+  // 1.6.8 · El origen de autoridad sobrevive a la renovación del enlace.
+  // El cerrojo sólo afecta la edición. El acuse se consulta siempre en el ERP.
+  erp168?:true;
+  sendingUntil?:number;
   otp?:{digest:string;until:number;attempts:number};revoked?:boolean;
 };
 export type Draft={serie:string;titular:string;enlace:string;state:State};
@@ -77,6 +81,8 @@ export async function findDraft(cx:ReadDB,field:'serie'|'enlace',value:string):P
   const state:State=typeof estado==='string'?JSON.parse(estado):estado;
   check(ref32(serie)&&ref32(titular)&&ref64(enlace)&&ref32(state.intent)&&valid(state.version)&&valid(state.revision),'CHECK',409);
   if(state.existingFrom!==undefined)check(valid(state.existingFrom)&&valid(state.accountId)&&!state.arm&&!state.pendingId&&!state.signup,'CHECK',409);
+  if(state.erp168!==undefined)check(state.erp168===true&&valid(state.accountId)&&!state.arm&&!state.pendingId,'CHECK',409);
+  if(state.sendingUntil!==undefined)check(state.erp168&&valid(state.sendingUntil),'CHECK',409);
   if(state.pendingId!==undefined)check(valid(state.pendingId)&&state.arm&&state.accountId===null&&state.signup,'CHECK',409);
   if(state.arm!==undefined)check(state.arm&&valid(state.arm.prospectId)&&
     (state.accountId===null?state.arm.authId===undefined:valid(state.arm.authId)),'CHECK',409);
@@ -93,6 +99,7 @@ export function live(d:Draft|null):asserts d is Draft{
   check(d&&!d.state.revoked&&d.state.expires>Date.now()&&d.state.until>Date.now(),'GONE',404);
 }
 export async function receipt(cx:ReadDB,state:State){
+  check(!state.erp168,'CHECK',409);
   if(state.pendingId){
     const [saved]=await cx.execute<RowDataPacket[]>(
       'SELECT s.pedido_id FROM arm_solicitudes s JOIN carrito_invitado_acuses a ON a.cart_id=UNHEX(s.intento) '+
