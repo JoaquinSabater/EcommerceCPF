@@ -13,6 +13,8 @@ const stock=process.argv.includes('--stock');
 if(stock&&!process.argv.includes('--pesos'))throw Error('El ensayo de stock requiere --pesos');
 const pesos=process.argv.includes('--pesos');
 const avisos=process.argv.includes('--avisos');
+const silky=process.argv.includes('--silky');
+if(silky&&(!stock||!avisos))throw Error('El ensayo Silky requiere --stock y --avisos');
 if(avisos&&!pesos)throw Error('Los avisos requieren el recorrido de dos monedas');
 if(pesos&&!rapido)throw Error('El ensayo de pesos requiere --rapido');
 if(rapido&&!['--arm1510','--whatsapp','--busqueda','--fichas','--galeria','--rendimiento'].every(k=>process.argv.includes(k)))
@@ -28,6 +30,7 @@ if(process.argv.includes('--fichas')&&!process.argv.includes('--busqueda'))throw
 const env={PATH:process.env.PATH,HOME:tmp,TMPDIR:tmp,LANG:'C',TZ:'UTC',NODE_ENV:'production',NEXT_TELEMETRY_DISABLED:'1',CI:'true',
   GUEST_CATALOG_V154:process.argv.includes('--rendimiento')?'1':'0',
   GUEST_NOTICES_V163:avisos?'1':'0',NEXT_PUBLIC_GUEST_NOTICES_V163:avisos?'1':'0',
+  GUEST_BROWSE_V164:silky?'1':'0',NEXT_PUBLIC_GUEST_BROWSE_V164:silky?'1':'0',
   GUEST_WHATSAPP_V155:process.argv.includes('--whatsapp')?'1':'0',
   GUEST_ARM_V156:arm156||arm157?'1':'0',
   GUEST_ARM_WITHOUT_SELLER_V156:arm156?'1':'0',

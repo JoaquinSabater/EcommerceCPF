@@ -6,6 +6,7 @@ import {PackPrice,Price} from './GuestMoney';
 import styles from './quickList.module.css';
 
 type Props={
+  nested?:boolean;
   rows:GuestProduct[];
   lines:{sku:string;cantidad:number}[];
   controls:(p:GuestProduct,qty:number)=>ReactNode;
@@ -25,30 +26,30 @@ function groupByDesign(rows:GuestProduct[]){
   return Array.from(groups);
 }
 
-function DesignPhoto({src}:{src?:string|null}){
+export function DesignPhoto({src}:{src?:string|null}){
   const [failed,setFailed]=useState(false);
-  return <div className={styles.photo}>
+  return <span className={styles.photo}>
     {src&&!failed?<img alt="" src={src} width={60} height={60} loading="lazy"
       decoding="async" referrerPolicy="no-referrer" onError={()=>setFailed(true)}/>:
       <Package size={26} aria-label="Sin foto"/>}
-  </div>;
+  </span>;
 }
 
-export default function QuickList({rows,lines,controls,inspect}:Props){
+export default function QuickList({rows,lines,controls,inspect,nested}:Props){
   const groups=useMemo(()=>groupByDesign(rows),[rows]);
   const quantities=new Map(lines.map(line=>[line.sku,line.cantidad]));
   return <div className={styles.list}>
     {groups.map(([key,variants])=>{
       const first=variants[0];
       const photo=variants.find(p=>p.image)?.image;
-      return <section key={key} className={styles.group} aria-label={first.category+' · '+first.title}>
-        <div className={styles.heading} data-quick-design={first.designKey||first.sku}>
+      return <section key={key} className={nested?undefined:styles.group} aria-label={first.category+' · '+first.title}>
+        {!nested&&<div className={styles.heading} data-quick-design={first.designKey||first.sku}>
           <DesignPhoto key={photo} src={photo}/>
           <div>
             <span>{first.category}</span>
             <h3>{first.title}</h3>
           </div>
-        </div>
+        </div>}
         <div className={styles.labels} aria-hidden="true">
           <span>Modelo y código</span><span>Por unidad</span><span>Cantidad</span><span>Subtotal</span>
         </div>

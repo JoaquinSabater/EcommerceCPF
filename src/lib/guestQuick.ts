@@ -25,7 +25,7 @@ export function quickWindow(now:number){
   return {from:day(14),through:day(1)};
 }
 
-type Sale={sku:string; units:number; amount:number; spread:boolean; full:boolean};
+export type Sale={sku:string; units:number; amount:number; spread:boolean; full:boolean};
 const bit=(value:unknown)=>value===1||value==='1'||value===0||value==='0';
 function positive(value:unknown){
   return (typeof value==='number'||typeof value==='string'&&/^[1-9]\d*$/.test(value))&&
@@ -76,6 +76,9 @@ const phone=(p:GuestProduct)=>JSON.stringify([p.brand,p.model].map(k=>k.toLowerC
 const order=(a:Sale,b:Sale)=>Number(b.spread)-Number(a.spread)||a.sku.localeCompare(b.sku);
 const units=(a:Sale,b:Sale)=>b.units-a.units||b.amount-a.amount||order(a,b);
 const amount=(a:Sale,b:Sale)=>b.amount-a.amount||b.units-a.units||order(a,b);
+
+// El catálogo y las sugerencias comparten fuente, controles y desempates.
+export {sales as readQuickSales,units as compareUnits,amount as compareAmount};
 
 // Seleccionar por orden, agrupando las consultas de disponibilidad. Un mismo
 // SKU nunca se consulta dos veces en esta página, tampoco si ya estaba visible.

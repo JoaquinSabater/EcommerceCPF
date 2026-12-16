@@ -3,9 +3,11 @@ import type {Pool,RowDataPacket} from 'mysql2/promise';
 import {activeList,guestRows,isGuestSku,project,type GuestProduct} from './guestCatalog';
 import {catalogIndex} from './catalogIndex';
 import {buscar,classify,type Query,type SearchItem} from './catalogSearch';
+import type {BrowseInfo,BrowseQuery} from './guestBrowse';
 
 type DB=Pick<Pool,'execute'>;
-type PageRequest=Query & {cursor?:string; seleccion:string[]; diseno?:string};
+type PageRequest=Query & BrowseQuery & {cursor?:string; seleccion:string[]; diseno?:string};
+const browseEnabled=()=>process.env.GUEST_BROWSE_V164==='1'&&process.env.GUEST_QUICK_V160==='1';
 const designsEnabled=()=>process.env.NEXT_PUBLIC_GUEST_DESIGNS_V158==='1';
 const pageSize=24;
 export function parseSearch(input:unknown):PageRequest|null {
@@ -13,6 +15,13 @@ export function parseSearch(input:unknown):PageRequest|null {
   const v=input as Record<string,unknown>;
   const allowed=['q','tipo','marca','modelo','familia','cursor','seleccion'];
   if(designsEnabled())allowed.push('diseno');
+  if(browseEnabled()&&v.explorar===true){
+    allowed.push('explorar','filtroMarca','filtroModelo','abrir');
+    for(const field of [v.filtroMarca,v.filtroModelo]){
+      if(field!==undefined&&(typeof field!=='string'||!field.trim()||field.length>255||/[\u0000-\u001f]/.test(field)))return null;
+    }
+    if(v.abrir!==undefined&&(typeof v.abrir!=='string'||!/^[a-f0-9]{32}$/.test(v.abrir)))return null;
+  }
   if(Object.keys(v).some(k=>!allowed.includes(k)) || typeof v.q!=='string')return null;
   for(const k of allowed.slice(0,5)){
     const value=v[k];
@@ -98,9 +107,7 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
   const {revision,candidates,visible:index,groups}=snapshot;
   const filters=[revision,query.q,query.tipo,query.marca,query.modelo,query.familia];
   if(query.diseno)filters.push(query.diseno);
-  const mark=hash(filters);
   const [prior,last]=query.cursor?.split('.')??[];
-  if(prior&&prior!==mark)throw new StalePage();
   const stock=new Map<string,boolean>();
   async function check(keys:string[]){
     const ids=keys.filter(k=>!stock.has(k)&&index.has(k));
@@ -118,13 +125,29 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
     await (await import('./guestDesigns')).guestDesigns(index,itemOf,query.familia,stock,check):undefined;
   const scope=strip?candidates.filter(p=>p.category===query.familia&&
     (!query.diseno||strip.keys.get(itemOf.get(p.sku)!)===query.diseno)):query.diseno?[]:candidates;
-  const {productos,aclaracion}=buscar(scope,query);
+  const enhanced=browseEnabled();
+  const {productos:matches,aclaracion}=buscar(scope,query,enhanced);
+  let productos:readonly {sku:string}[]=matches;
+  let browse:BrowseInfo|undefined;
+  let limit=pageSize;
+  if(enhanced&&query.explorar){
+    const {browseAvailable}=await import('./guestBrowse');
+    const picked=await browseAvailable(db,matches.map(p=>index.get(p.sku)!),query,stock,check);
+    browse=picked.browse;
+    productos=picked.result;
+    if(query.abrir)limit=120;
+    // Incluir también la secuencia de SKU. Cambiar el ranking o la disponibilidad
+    // entre páginas fuerza una nueva lectura en lugar de mezclar dos resultados.
+    filters.push('164',query.filtroMarca,query.filtroModelo,query.abrir,browse.through,hash(productos.map(p=>p.sku)));
+  }
+  const mark=hash(filters);
+  if(prior&&prior!==mark)throw new StalePage();
   const start=last?productos.findIndex(p=>p.sku===last)+1:0;
   if(last&&!start)throw new StalePage();
   const found:GuestProduct[]=[];
   // Un lote pequeño en el caso normal. Si casi todo está agotado, ampliar
   // progresivamente el lote sin hacer una consulta por referencia.
-  for(let i=start,size=pageSize+1;i<productos.length&&found.length<=pageSize;){
+  for(let i=start,size=limit+1;i<productos.length&&found.length<=limit;){
     const batch=productos.slice(i,i+size);
     i+=batch.length;
     size=Math.min(400,size*2);
@@ -133,14 +156,14 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
   }
   await check(query.seleccion);
   const picks=query.seleccion.flatMap(k=>stock.get(k)?[{...index.get(k)!}]:[]);
-  const products=found.slice(0,pageSize).map(p=>({...p}));
-  const next=found.length>pageSize?mark+'.'+products[pageSize-1].sku:null;
+  const products=found.slice(0,limit).map(p=>({...p}));
+  const next=found.length>limit?mark+'.'+products[limit-1].sku:null;
   const help=quick?await quick.guestQuick(db,{
     family:query.familia??'',selected:query.seleccion,priced,candidates,index,stock,check,
-    exact:productos.find(p=>p.sku===query.q.trim().toUpperCase())?.sku,
+    exact:matches.find(p=>p.sku===query.q.trim().toUpperCase())?.sku,
   }):undefined;
   if(Date.now()>=list.until)throw Error('Publicación vencida');
-  const result={revision,products,next,aclaracion,picks,groups:groups.slice(),
+  const result={revision,products,next,aclaracion,picks,groups:groups.slice(),...(browse?{browse}:{}),
     ...(strip?{designs:strip.options}:{}),...(help?{quick:help}:{})};
   if(!sheets||!withGallery)return result;
   // Solo el contenido de las tarjetas visibles, una vez por ítem en la página.

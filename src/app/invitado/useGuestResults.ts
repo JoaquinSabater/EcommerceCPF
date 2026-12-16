@@ -3,6 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import type {GuestProduct} from '@/lib/guestCatalog';
 import type {DesignOption} from '@/lib/guestDesigns';
 import type {GuestQuick} from '@/lib/guestQuick';
+import type {BrowseInfo} from '@/lib/guestBrowse';
 
 type Page = {
   products: (GuestProduct & {detail?:number})[];
@@ -10,24 +11,26 @@ type Page = {
   picks: GuestProduct[]; next: string|null;
   revision: string; groups: string[]; aclaracion: string[];
   designs?:DesignOption[];
+  browse?:BrowseInfo;
   quick?:GuestQuick;
 };
 type Result={
   load:'loading'|'loaded'|'failed'; revision:string; rows:GuestProduct[]; all:GuestProduct[];
   groups:string[]; options:string[]; more:string|null; updated:boolean; key:string;
   family:string; designs:DesignOption[];
+  browse?:BrowseInfo;
   quick?:GuestQuick;
 };
 const empty:Result={load:'loading',revision:'',rows:[],all:[],groups:[],options:[],more:null,updated:false,key:'',family:'',designs:[]};
 
 export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|null,
-  q:string, familia:string, tipo:string, retry:number,diseno=''){
+  q:string, familia:string, tipo:string, retry:number,diseno='',explore=false,brand='',model='',expanded=''){
   const [result,set]=useState<Result>(empty);
   const [request,begin]=useState<{key:string;cursor:string}|null>(null);
   const selection=useRef<string[]>([]);
   useEffect(()=>{selection.current=cart?.items.map(l=>l.sku)??[]},[cart]);
   const ready=!!cart;
-  const key=JSON.stringify([q,familia,tipo,retry,diseno]);
+  const key=JSON.stringify([q,familia,tipo,retry,diseno,explore,brand,model,expanded]);
   const cursor=request?.key===key?request.cursor:null;
   useEffect(()=>{
     if(!enabled||!ready)return;
@@ -38,7 +41,8 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
       const requested=selection.current;
       const r=await fetch('/api/invitado/productos',{
         method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({q,familia,tipo,diseno:diseno||undefined,cursor:pointer??undefined,seleccion:requested}),
+        body:JSON.stringify({q,familia,tipo,diseno:diseno||undefined,cursor:pointer??undefined,seleccion:requested,
+          ...(explore?{explorar:true,filtroMarca:brand||undefined,filtroModelo:model||undefined,abrir:expanded||undefined}:{})}),
         signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(20000)])
       });
       if(!current())return;
@@ -75,20 +79,22 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
           for(const p of suggested)if(!all.has(p.sku)&&!rechecked.has(p.sku))all.set(p.sku,p);
         }
         return {key,load:'loaded',rows,all:[...all.values()],revision:page.revision,
-          family:familia,designs:page.designs??[],quick,
+          family:familia,designs:page.designs??[],quick,browse:page.browse,
           groups:page.groups,options:page.aclaracion,more:page.next,updated:refreshed};
       });
     }
     const timer=setTimeout(()=>run(cursor).catch(()=>{
       if(current())set(prev=>({...prev,load:'failed',more:null}));
-    }),q&&!cursor?180:0);
+    }),q&&!cursor&&!expanded&&!brand&&!model?180:0);
     return ()=>{ctrl.abort();clearTimeout(timer)};
-  },[enabled,ready,q,familia,tipo,key,cursor,diseno]);
+  },[enabled,ready,q,familia,tipo,key,cursor,diseno,explore,brand,model,expanded]);
   // El cursor de una búsqueda anterior no vale al volver al mismo texto.
   useEffect(()=>{begin(prev=>prev?.key===key?prev:null)},[key]);
   function next(){
     if(result.more&&result.key===key)begin({key,cursor:result.more});
   }
-  return {...result,quick:result.key===key&&result.load==='loaded'?result.quick:undefined,
+  return {...result,loadingNew:enabled&&result.key!==key,
+    appending:!!cursor&&result.key===key&&result.load==='loading'&&!!result.rows.length,
+    quick:result.key===key&&result.load==='loaded'?result.quick:undefined,
     designs:result.family===familia&&result.load!=='failed'?result.designs:[],next};
 }

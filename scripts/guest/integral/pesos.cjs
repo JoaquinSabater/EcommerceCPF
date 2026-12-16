@@ -20,7 +20,7 @@ async function seed(pool){
   // La más reciente de electrónica no corresponde al catálogo de accesorios.
   await pool.query(`INSERT INTO cotizaciones (id,tipo,fecha_creacion,valor) VALUES
     (1,'general',UTC_TIMESTAMP() - INTERVAL 2 DAY,1200),
-    (2,'general',UTC_TIMESTAMP() - INTERVAL 1 MINUTE,1500),
+    (2,'general',UTC_TIMESTAMP() - INTERVAL 3 HOUR - INTERVAL 1 MINUTE,1500),
     (3,'electronica',UTC_TIMESTAMP(),1900)`);
 }
 

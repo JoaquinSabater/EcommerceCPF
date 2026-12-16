@@ -22,6 +22,36 @@ const device=(w:string)=>/^[a-z]{1,4}\d+[a-z]?$/.test(w)&&!qualifiers.test(w);
 const connector=/^(?:de|del|en|con|a|al|mi|tu|su|que|para|el|la|las|los|un|una|celular|celu|telefono|phone|quiero|quisiera|necesito|busco|tenes|tenemos|hay|me|por|favor|protectores?|protector|proteccion)$/;
 const makeWord=/^(?:iphone|galaxy|samsung|motorola|xiaomi|redmi|huawei|nokia|oppo|realme|honor|poco|infinix)$/;
 
+// 1.6.4 · Sólo se descomponen rótulos con equipos completos a ambos lados.
+// A20/A30 comparte un SKU. En A20/30, A52 4G/5G o S25/Ultra faltaría
+// inventar parte de un nombre, de modo que se conserva el rótulo completo.
+const separator=/[\/|,;]/;
+export function modelOptions(raw:string):string[]{
+  const whole=[raw.trim()];
+  if(!separator.test(raw))return whole;
+  const parts=raw.split(separator).map(s=>s.trim());
+  const names=parts.map(model);
+  if(new Set(names).size!==names.length)return whole;
+  let numeric:boolean|undefined;
+  const makes=new Set<string>();
+  for(const part of parts){
+    if(!/^[\p{L}\p{N}\s+-]+$/u.test(part))return whole;
+    const words=brand(part).split(' ');
+    let start=0;
+    while(start<words.length&&(makeWord.test(words[start])||words[start]==='note')){
+      if(words[start]!=='galaxy'&&words[start]!=='note')makes.add(words[start]);
+      start++;
+    }
+    const [id,...suffix]=words.slice(start);
+    if(!id||!suffix.every(w=>qualifiers.test(w)))return whole;
+    const number=/^\d{1,3}[a-z]?$/.test(id)&&!qualifiers.test(id);
+    if(!number&&!device(id))return whole;
+    if(numeric!==undefined&&number!==numeric)return whole;
+    numeric=number;
+  }
+  return makes.size>1?whole:parts;
+}
+
 // Equivalencias lingüísticas de uso. Cada concepto debe figurar en el producto o su ficha.
 // No se asocian frases a códigos, modelos ni respuestas predeterminadas.
 function concepts(text:string){
@@ -124,10 +154,11 @@ function matchTerm(w:string,identity:Set<string>,terms:Terms|undefined,title:str
   return 0;
 }
 
-export function buscar<T extends SearchItem>(productos:readonly T[],query:Query):{productos:T[];aclaracion:string[]}{
+export function buscar<T extends SearchItem>(productos:readonly T[],query:Query,sharedModels=false):{productos:T[];aclaracion:string[]}{
   const raw=query.q.trim(), upper=raw.toUpperCase();
   const q=norm(raw),family=norm(query.familia||''),make=brand(query.marca||''),mod=model(query.modelo||'');
-  const allowed=(item:T)=>(!family||norm(item.category)===family)&&(!make||brand(item.brand)===make)&&(!mod||model(item.model)===mod);
+  const allowed=(item:T)=>(!family||norm(item.category)===family)&&(!make||brand(item.brand)===make)&&
+    (!mod||model(item.model)===mod||sharedModels&&modelOptions(item.model).some(part=>model(part)===mod));
   const exact=raw&&productos.find(x=>x.sku===upper);
   if(exact)return {productos:allowed(exact)&&(!query.tipo||query.tipo===classify(exact))?[exact]:[],aclaracion:[]};
   const fromText=typeIn(q);
@@ -141,6 +172,9 @@ export function buscar<T extends SearchItem>(productos:readonly T[],query:Query)
   const numbers=words.filter(w=>/^\d+$/.test(w));
   const suffix=words.filter(w=>qualifiers.test(w));
   const phone=models.length>0||numbers.length>0&&(words.some(w=>makeWord.test(w))||suffix.length>0);
+  const agrees=(labels:string[])=>models.every(w=>labels.includes(w))&&
+    (models.length>0||numbers.some(w=>labels.includes(w)))&&
+    labels.every(w=>!qualifiers.test(w)||suffix.includes(w))&&suffix.every(w=>labels.includes(w));
   const phrase=concepts(q);
   const candidates:{item:T;score:number}[]=[];
   const kinds=new Set<string>();
@@ -150,13 +184,27 @@ export function buscar<T extends SearchItem>(productos:readonly T[],query:Query)
     if(kind&&type!==kind||ambiguous&&!types.includes(type))continue;
     let score=0;
     if(words.length){
-      const m=model(item.model),labels=m.split(' ');
-      if(phone){
-        if(/[\/|,;]/.test(item.model)&&!mod&&!q.includes(m))continue;
-        if(models.some(w=>!labels.includes(w)))continue;
-        if(!models.length&&!numbers.some(w=>labels.includes(w)))continue;
-        if(labels.some(w=>qualifiers.test(w)&&!suffix.includes(w))||suffix.some(w=>!labels.includes(w)))continue;
+      let m=model(item.model);
+      // «14» tampoco identifica el «14 Pro Max» de un rótulo compartido,
+      // aunque en la consulta falte «iPhone». Omitir los números de diseño.
+      const multi=separator.test(item.model);
+      const numeric=sharedModels&&multi&&!phone&&numbers.length===1&&
+        m.split(' ').includes(numbers[0])&&!norm(item.title).split(' ').includes(numbers[0]);
+      if((phone||numeric)&&multi){
+        if(!sharedModels){
+          if(!mod&&!q.includes(m))continue;
+        }else if(!(' '+q+' ').includes(' '+m+' ')){
+          // El equipo y todos sus calificadores deben coincidir en una sola opción.
+          // La identidad, precio y disponibilidad siguen perteneciendo al SKU original.
+          const options=modelOptions(item.model);
+          if(options.length<2)continue;
+          const match=options.map(model).find(name=>agrees(name.split(' ')));
+          if(!match)continue;
+          m=match;
+        }
       }
+      const labels=m.split(' ');
+      if((phone||numeric)&&!agrees(labels))continue;
       const ownBrand=brand(item.brand), title=concepts(norm(item.title));
       const brandLabels=ownBrand.split(' ');
       if(words.some(w=>makeWord.test(w)&&!brandLabels.includes(w)&&!labels.includes(w)&&

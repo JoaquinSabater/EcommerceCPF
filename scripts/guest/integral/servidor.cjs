@@ -128,6 +128,7 @@ async function run(){
         await pool.execute('INSERT INTO clientes_auth(id,cliente_id,password_hash) VALUES(3,41,?)',[await bcrypt.hash(password,8)]);
       };
       await require('../whatsapp/ensayo.cjs').run({origin,account,password,pool,crearCuenta});
+      if(process.env.GUEST_BROWSE_V164==='1')await require('./verificar-silky.cjs')({pool,origin});
       if(process.env.GUEST_ARS_V161==='1')assert(api['GET /api/invitado/cotizacion 200']>=1);
       for(const route of ['POST /api/invitado/arm 200','POST /api/invitado/seleccion 200']){
         assert(api[route]>=1,'Falta '+route);

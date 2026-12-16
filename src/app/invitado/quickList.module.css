@@ -18,7 +18,7 @@
   align-items:center;
   padding:10px 12px;
 }
-.heading span,.meta {display:block;color:var(--muted);font-size:12px}
+.heading>div>span,.meta {display:block;color:var(--muted);font-size:12px}
 .heading h3 {margin:2px 0 0}
 .photo {
   display:grid;
