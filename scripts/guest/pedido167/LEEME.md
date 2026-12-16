@@ -44,3 +44,23 @@ Las pruebas del adaptador simulan respuestas. El alta por WhatsApp y las cuentas
 ## Reversión
 
 Pausar las confirmaciones de ensayo. Conciliar primero las respuestas inciertas, acuses y avisos en la versión que los creó. Retirar la opción del adaptador, recompilar y volver al entorno de control 1.6.6 con su propia base. Conservar la copia de prueba y la evidencia. No borrar registros, reenviar pedidos ni cambiar el indicador del ERP.
+
+## Fotos desde el administrador
+
+**1.6.7 · Segunda revisión · 16/12/2026 · Sistemas**
+
+Usar el administrador de la tienda con una cuenta administrativa existente que haya ingresado con contraseña. El acceso del comprador y el rol técnico ARM no habilitan la edición. Esta función no crea cuentas, no muestra claves ni cambia permisos.
+
+1. Antes de compilar en una réplica, comprobar las cinco columnas de fotos en `item_detalle`, la relación con `items.id` y las restricciones para una ficha nueva. Una ficha ausente requiere que la base permita insertar solo el ID y la foto. Con dos fichas para el mismo ítem se bloquea la edición. Verificar que el almacenamiento de prueba y el lector del catálogo apunten al mismo espacio de imágenes de prueba, sin usar recursos reales.
+2. Ambas opciones están apagadas por defecto. En una copia aislada habilitar `NEXT_PUBLIC_ADMIN_PHOTOS_V167=1` al compilar y `ADMIN_PHOTOS_V167=1` en servidor. Mantener la configuración del proveedor en el servidor. Requiere HTTPS del mismo origen, incluidas las peticiones detrás del proxy. Si el proveedor de prueba no está disponible, usar los simuladores locales.
+3. Ir a **Administración → Gestión de Items**. Buscar por nombre o por el ID exacto precedido por #. En **Fotos**, cotejar el ID y el nombre. Cargar primero la portada y luego hasta cuatro fotos de galería, una por vez. Se aceptan JPEG, PNG y WebP de hasta 5 MiB. Antes de guardar, revisar la posición, la foto actual y la vista previa. El cambio corresponde al ítem completo, incluidas sus variantes. Una portada que referencia otra posición refleja sus cambios.
+4. Actualizar y abrir Pedido rápido, Ver productos y el detalle del mismo ítem. Cotejar portada, orden y resolución, sin cambios en precio, texto, stock ni disponibilidad. La imagen por sí sola no habilita la venta. Simular dos editores, una sesión sin permisos y una respuesta perdida. Ante un conflicto, volver a consultar antes de elegir otra vez el archivo.
+5. Para retirar el editor, apagar ambas opciones y recompilar. Conservar las referencias anteriores en la copia de control. Cada carga usa un nombre nuevo. Si se interrumpe el guardado después de la carga, puede quedar un archivo sin vincular. Conciliar con el catálogo antes de cualquier limpieza. El editor no borra archivos.
+
+Pruebas independientes sin almacenamiento externo, con las dependencias de laboratorio indicadas arriba
+
+~~~sh
+node --test scripts/cart-guest-admin167.test.cjs
+python3 scripts/guest/mysql/aislado.py scripts/guest/pedido167/fotos-mysql.cjs
+node scripts/guest/pedido167/fotos-ui.cjs
+~~~

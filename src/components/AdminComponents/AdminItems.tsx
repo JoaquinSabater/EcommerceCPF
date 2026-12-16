@@ -4,6 +4,9 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import { useRouter } from 'next/navigation';
 import { showError } from '@/lib/swal';
+import AdminPhotos167 from './AdminPhotos167';
+
+const photosEnabled = process.env.NEXT_PUBLIC_ADMIN_PHOTOS_V167 === '1';
 
 interface ItemAdmin {
   id: number;
@@ -31,6 +34,7 @@ export default function AdminItems() {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSubcategoria, setSelectedSubcategoria] = useState<number | 'all'>('all');
   const [disponibleFilter, setDisponibleFilter] = useState<'all' | 'true' | 'false'>('all');
+  const [photoItem, setPhotoItem] = useState<ItemAdmin | null>(null);
 
   useEffect(() => {
     if (!loading && (!user || !isAdmin)) {
@@ -52,9 +56,13 @@ export default function AdminItems() {
 
     // Filtrar por búsqueda
     if (searchTerm) {
-      filtered = filtered.filter(item => 
-        item.nombre.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        item.subcategoria_nombre?.toLowerCase().includes(searchTerm.toLowerCase())
+      const term = searchTerm.toLowerCase();
+      const idOnly = photosEnabled && /^#\d+$/.test(term.trim());
+      filtered = filtered.filter(item => idOnly
+        ? String(item.id) === term.trim().slice(1)
+        : (photosEnabled && String(item.id) === term.trim()) ||
+          item.nombre.toLowerCase().includes(term) ||
+          item.subcategoria_nombre?.toLowerCase().includes(term)
       );
     }
 
@@ -219,7 +227,7 @@ const loadItems = async () => {
           🛠️ Administración de Items
         </h1>
         <p className="text-gray-600">
-          Gestiona la disponibilidad de todos los items del sistema
+          {photosEnabled ? 'Gestioná la disponibilidad y las fotos de cada ítem.' : 'Gestiona la disponibilidad de todos los items del sistema'}
         </p>
       </div>
 
@@ -230,16 +238,18 @@ const loadItems = async () => {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* Búsqueda */}
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="admin-item-search" className="block text-sm font-medium text-gray-700 mb-1">
               Buscar item
             </label>
             <input
+              id="admin-item-search"
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Nombre del item o subcategoría..."
+              placeholder={photosEnabled ? 'Nombre, subcategoría o ID' : 'Nombre del item o subcategoría...'}
               className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
             />
+            {photosEnabled && <p className="mt-1 text-xs text-gray-600">Usá # seguido del ID para ver solo ese ítem.</p>}
           </div>
 
           {/* Subcategoría */}
@@ -347,6 +357,14 @@ const loadItems = async () => {
                         <div className="text-xs text-gray-500">
                           ID: {item.id}
                         </div>
+                        {photosEnabled && (
+                          <button type="button" data-admin-photos={item.id} aria-haspopup="dialog"
+                            title={'Fotos de ' + item.nombre + ' · ID ' + item.id}
+                            className="mt-2 cursor-pointer rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-100 focus-visible:outline-2"
+                            onClick={() => setPhotoItem(item)}>
+                            Fotos
+                          </button>
+                        )}
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
@@ -389,6 +407,9 @@ const loadItems = async () => {
           </table>
         </div>
       </div>
+      {photosEnabled && photoItem && (
+        <AdminPhotos167 key={photoItem.id} item={photoItem} onClose={() => setPhotoItem(null)} />
+      )}
     </div>
   );
 }
