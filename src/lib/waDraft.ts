@@ -11,6 +11,8 @@ export type State={
   // Marca persistente para no degradar un borrador del piloto al flujo anterior.
   arm?:{prospectId:number;authId?:number};
   pendingId?:number;
+  // Prospecto de origen de una selección retomada por un cliente ya activo.
+  existingFrom?:number;
   otp?:{digest:string;until:number;attempts:number};revoked?:boolean;
 };
 export type Draft={serie:string;titular:string;enlace:string;state:State};
@@ -73,6 +75,7 @@ export async function findDraft(cx:ReadDB,field:'serie'|'enlace',value:string):P
   const {serie,titular,enlace,estado}=rows[0];
   const state:State=typeof estado==='string'?JSON.parse(estado):estado;
   check(ref32(serie)&&ref32(titular)&&ref64(enlace)&&ref32(state.intent)&&valid(state.version)&&valid(state.revision),'CHECK',409);
+  if(state.existingFrom!==undefined)check(valid(state.existingFrom)&&valid(state.accountId)&&!state.arm&&!state.pendingId&&!state.signup,'CHECK',409);
   if(state.pendingId!==undefined)check(valid(state.pendingId)&&state.arm&&state.accountId===null&&state.signup,'CHECK',409);
   if(state.arm!==undefined)check(state.arm&&valid(state.arm.prospectId)&&
     (state.accountId===null?state.arm.authId===undefined:valid(state.arm.authId)),'CHECK',409);

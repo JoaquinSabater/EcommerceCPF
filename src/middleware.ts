@@ -18,6 +18,7 @@ export const config = {
     '/api/invitado/cotizacion',
     '/invitado/activar',
     '/api/invitado/activar',
+    '/api/invitado/cuenta',
     '/api/invitado/revisar',
     '/api/invitado/confirmar',
   ],

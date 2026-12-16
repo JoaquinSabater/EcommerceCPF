@@ -66,7 +66,7 @@ async function rank(db:DB,available:readonly GuestProduct[],grouped:boolean):Pro
     ordered=[...groups.values()].flatMap(group=>cycle(group,sales));
   }
   if(window.through!==quickWindow(Date.now()).through)return fallback();
-  return {ordered,ranked:true,...window,caution:rows.some(r=>!r.spread),partial:rows.some(r=>!r.full)};
+  return {ordered,ranked:true,...window,caution:false,partial:rows.some(r=>!r.full)};
 }
 
 export function rankAvailable(db:DB,available:readonly GuestProduct[]):Promise<Ranking>{

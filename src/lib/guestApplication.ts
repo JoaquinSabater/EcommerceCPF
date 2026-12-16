@@ -1,6 +1,7 @@
 import type {NextRequest} from 'next/server';
 import {createHmac} from 'node:crypto';
 import {verifyAuth,isAdmin} from './auth';
+import {accountEnabled,activeAccount} from './guestSession';
 import {reviewGuest,confirmGuest,GuestIssue} from './guestOrder';
 import {db} from '@/data/mysql';
 import {guestDifferences} from './guestDifferences';
@@ -38,16 +39,22 @@ export async function handleGuest(req:NextRequest,checkout:boolean){
   if(!origin || !origin.startsWith('https://') || !key || key.length<32) return response(503,{code:'OFF'});
   if(req.method!=='POST'||req.headers.get('origin')!==origin||
      (req.headers.has('sec-fetch-site')&&req.headers.get('sec-fetch-site')!=='same-origin')) return response(403,{code:'ORIGIN'});
-  const {authenticated,user}=verifyAuth(req);
-  if(!authenticated || !user || user.authenticatedByPassword!==true) return response(401,{code:'LOGIN'});
-  if(isAdmin(user) || !Number.isSafeInteger(user.id) || user.id<1 || req.cookies.has('prospecto_token'))
-    return response(403,{code:'ACCOUNT'});
   try {
+    const modern=accountEnabled();
+    const legacy=modern?null:verifyAuth(req);
+    const account=modern?await activeAccount(db,req,key):null;
+    const user=account??(legacy?.authenticated&&legacy.user?.authenticatedByPassword===true?legacy.user:null);
+    if(!user)return response(401,{code:'LOGIN'});
+    if((legacy?.user&&isAdmin(legacy.user))||!Number.isSafeInteger(user.id)||user.id<1||req.cookies.has('prospecto_token'))
+      return response(403,{code:'ACCOUNT'});
     const body=await read(req);
     const policy={key:createHmac('sha256',key).update('cpf/guest-checkout/v1:'+origin).digest(),
       first:minimum(process.env.GUEST_FIRST_MIN_CENTS),repeat:minimum(process.env.GUEST_REPEAT_MIN_CENTS)};
     if(policy.first!==20000 || policy.repeat!==0) throw new GuestIssue('CHECK');
-    if(checkout)return response(200,await confirmGuest(user.id,body,policy));
+    if(checkout)return response(200,await confirmGuest(user.id,body,policy,account?async cx=>{
+      const live=await activeAccount(cx,req,key,true);
+      if(!live||live.id!==account.id||live.account!==account.account)throw new GuestIssue('ACCOUNT');
+    }:undefined));
     const canConfirm=process.env.GUEST_CART_CHECKOUT==='1';
     const compare=process.env.GUEST_CATALOG_V154==='1'&&body&&Object.hasOwn(body,'previousCents');
     if(!compare)return response(200,{...await reviewGuest(db,user.id,body,policy),canConfirm});

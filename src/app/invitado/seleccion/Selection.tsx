@@ -1,5 +1,6 @@
 'use client';
 import GuestCheckout from '../GuestCheckout';
+import {useGuestAccount,ExistingCustomer} from '../GuestAccount';
 import {QuickProgress} from '../QuickAdvice';
 import {Price,RateNotice} from '../GuestMoney';
 import {pendingNotice,pendingRequest,type Progress} from '../pendingRequest';
@@ -15,7 +16,7 @@ type Edit={sku:string;title:string;quantity:string;unitCents?:number;accepted?:n
 type Difference={sku:string;kind:'stock'|'price'|'step'|'unavailable';unitCents?:number;step?:number;offered?:number};
 type Review={proof:string;expires:number;minimumCents:number;totalCents:number;canConfirm:boolean;
   lines:{sku:string;description?:string;cantidad:number;cents:number;subtotal:number}[]};
-type Action='open'|'login'|'verify'|'save'|'signup'|'review'|'confirm';
+type Action='open'|'useAccount'|'login'|'verify'|'save'|'signup'|'review'|'confirm';
 const valid=(qty:string)=>/^[1-9]\d{0,3}$/.test(qty);
 const tips:Record<string,string>={
   CHECK:'No pudimos validar todos los datos. Revisá los códigos o consultanos por WhatsApp.',
@@ -54,6 +55,18 @@ export default function Selection(){
   const [order,setOrder]=useState<number|null>(null);
   const [blocked,setBlocked]=useState<'stale'|'uncertain'|null>(null);
   const [lookup,find]=useState('');
+  const existing=useGuestAccount(process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165==='1',(signed,resume)=>{
+    if(!signed){clear();setAlert('');setNotice('');setView('loading');void send('open');return}
+    if(signed&&resume&&draft){
+      showCheckout(false);
+      void send('useAccount',{version:draft.version});
+    }
+  });
+  const canResume=existing.enabled&&draft?.digital&&!draft.account&&!draft.signup;
+  const resume=(cuit:string)=>{
+    if(existing.active){showCheckout(false);void send('useAccount',{version:draft?.version})}
+    else existing.enter(cuit);
+  };
 
   function clear(){
     find('');
@@ -113,7 +126,7 @@ export default function Selection(){
       setReview(null);
       if(action==='confirm'){
         setBlocked('uncertain');setAlert('Perdimos la conexión al confirmar. Comprobá el pedido antes de volver a editar.');
-      }else if(action==='save'||action==='signup'){
+      }else if(action==='save'||action==='signup'||action==='useAccount'){
         setBlocked('stale');setAlert('No pudimos comprobar si se guardaron los cambios. Recargá la selección antes de continuar.');
       }else{
         if(view==='loading')setView('failed');
@@ -214,7 +227,8 @@ export default function Selection(){
     <button disabled={busy||dirty||!!blocked} className={styles.secondary}>Ingresar</button>
   </form>;
 
-  if(checkout&&draft?.digital&&!draft.account)return <GuestCheckout
+  if(checkout&&draft?.digital&&!draft.account)return <>{existing.dialog}<GuestCheckout
+    onLogin={canResume?resume:undefined}
     basket={draft.items}
     request={async body=>{
       if(!link.current||location.hash!=='#'+link.current)throw Error('Selección vencida');
@@ -223,11 +237,13 @@ export default function Selection(){
       return result;
     }}
     onClose={()=>{showCheckout(false);void send('open')}}
-    onDone={(id,next)=>{clear();setNotice('');setAlert('');setPending(true);setStage(next);setOrder(id);showCheckout(false)}}/>;
+    onDone={(id,next)=>{clear();setNotice('');setAlert('');setPending(true);setStage(next);setOrder(id);showCheckout(false)}}/></>;
   return <main className={styles.page}>
+    {existing.dialog}
     <header><div className={styles.wrap}>
       <img alt="" src="/logo_orange_on_transparent.png" width={38} height={38}/>
       <strong>cellphonefree</strong><span><MessageCircle size={17}/> WhatsApp</span>
+      {existing.active&&existing.button(busy||dirty||!!blocked)}
     </div></header>
     <div className={styles.wrap} aria-busy={busy}>
       {alert&&<p className={styles.alert} role="alert">{alert}</p>}
@@ -286,9 +302,10 @@ export default function Selection(){
               <button className={styles.primary} disabled={busy} onClick={()=>send('review',{version})}>Revisar pedido<ArrowRight size={18}/></button>
               <p>{differences.length?'Resolvé los cambios indicados para actualizar el importe.':'Al revisar, verificamos precios y disponibilidad. El envío se calcula aparte.'}</p>
             </>:<>
-              {draft.digital&&process.env.NEXT_PUBLIC_GUEST_PENDING_V158==='1'&&
+              {canResume&&<ExistingCustomer disabled={busy||!existing.ready} click={()=>resume('')}/>}
+              {!(canResume&&existing.active)&&draft.digital&&process.env.NEXT_PUBLIC_GUEST_PENDING_V158==='1'&&
                 <button className={styles.primary} disabled={busy} onClick={()=>showCheckout(true)}>Comprar como invitado</button>}
-              {draft.signup?<p className={styles.success} role="status">{draft.digital
+              {canResume&&existing.active?<p>Verificaremos que esta selección corresponda a tu cuenta. Para cambiar de cuenta, cerrá la sesión desde el ícono de arriba.</p>:draft.signup?<p className={styles.success} role="status">{draft.digital
                 ?'Alta solicitada. Conservamos tu selección mientras verificamos tus datos. Cuando tu cuenta esté habilitada, ingresá para revisar y confirmar el pedido.'
                 :'Alta solicitada. Cuando te habiliten, ingresá con tu cuenta.'}</p>:<>
                 <p>{draft.digital&&process.env.NEXT_PUBLIC_GUEST_PENDING_V158==='1'
@@ -296,7 +313,7 @@ export default function Selection(){
                   :'Para confirmar necesitás una cuenta habilitada. Pedir el alta conserva tu selección.'}</p>
                 <button className={styles.primary} disabled={busy} onClick={()=>send('signup',{version})}>Solicitar alta</button>
               </>}
-              {access}
+              {!canResume&&access}
             </>}
           </aside>
           <section className={styles.list} aria-label="Artículos de la selección">

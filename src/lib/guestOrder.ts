@@ -6,6 +6,7 @@ import {resolveCartDraft} from './resolveCartDraft';
 import {activeList,guestIdentity,isGuestSku,requireGuestLab} from './guestCatalog';
 import {crearPedidoPreliminar} from '@/data/data';
 import {armSeller,verifiedArmSeller} from './armMode';
+import {queueAccountNotices} from './guestAccountNotices';
 
 type Selection = {cartId:string; items:{sku:string;cantidad:number}[]};
 type Ticket = {proof:string;expires:number};
@@ -210,6 +211,9 @@ function orderReceipt(id:number,selection:Selection,ticket:Ticket,guard?:Guard,a
         if(proof.length!==1) throw new GuestIssue('CHECK');
         // El mismo PoolConnection que guarda cabecera, detalle y acuse.
         await arm.afterOrder?.(cx as PoolConnection,orderId);
+      }else if(process.env.GUEST_ACCOUNT_V165==='1'){
+        // Sólo cuentas existentes. La primera compra del ARM conserva su circuito de avisos.
+        await queueAccountNotices(cx,orderId,id);
       }
     }
   };

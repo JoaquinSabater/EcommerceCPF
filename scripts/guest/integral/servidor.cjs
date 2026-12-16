@@ -35,6 +35,7 @@ async function base(){
   }finally{await cx.end()}
 }
 const whatsapp=process.env.GUEST_WHATSAPP_V155==='1';
+const cuenta=process.env.GUEST_ACCOUNT_V165==='1';
 const arm156=process.env.GUEST_ARM_V156==='1';
 const arm157=process.env.GUEST_ARM_TECHNICAL_V157==='1';
 assert(!arm156||whatsapp);
@@ -63,6 +64,7 @@ async function seed(pool,password){
   if(process.env.GUEST_QUICK_V160==='1')await require('./rapido.cjs').seed(pool);
   if(process.env.GUEST_ARS_V161==='1')await require('./pesos.cjs').seed(pool);
   if(process.env.GUEST_STOCK_V162==='1')await require('../stock162/instalar.cjs')(pool);
+  if(cuenta)await require('./cuenta165.cjs').install(pool);
   if(!arm156)await pool.execute('UPDATE clientes_auth SET password_hash=? WHERE cliente_id=37',[await bcrypt.hash(password,8)]);
   assert.equal(Number((await pool.query('SELECT COUNT(*) n FROM pedido_preliminar'))[0][0].n),0);
 }
@@ -83,6 +85,7 @@ async function run(){
       if(process.env.GUEST_PROFILE_V1510==='1')allowed.push('/api/invitado/catalogos');
       if(process.env.GUEST_NOTICES_V163==='1')allowed.push('/invitado/activar','/api/invitado/activar');
       if(process.env.GUEST_ARS_V161==='1')allowed.push('/api/invitado/cotizacion');
+      if(cuenta)allowed.push('/api/invitado/cuenta');
       if(whatsapp)allowed.push('/api/invitado/arm','/api/invitado/seleccion','/invitado/seleccion');
       if(target.origin!==origin||(!allowed.includes(url)&&!url.startsWith('/_next/static/')&&url!=='/_next/image')){
         response.writeHead(404);response.end();return;
@@ -128,6 +131,7 @@ async function run(){
         await pool.execute('INSERT INTO clientes_auth(id,cliente_id,password_hash) VALUES(3,41,?)',[await bcrypt.hash(password,8)]);
       };
       await require('../whatsapp/ensayo.cjs').run({origin,account,password,pool,crearCuenta});
+      if(cuenta)await require('./cuenta165.cjs').run({pool,origin});
       if(process.env.GUEST_BROWSE_V164==='1')await require('./verificar-silky.cjs')({pool,origin});
       if(process.env.GUEST_ARS_V161==='1')assert(api['GET /api/invitado/cotizacion 200']>=1);
       for(const route of ['POST /api/invitado/arm 200','POST /api/invitado/seleccion 200']){

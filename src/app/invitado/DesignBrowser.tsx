@@ -34,7 +34,6 @@ export function BrowseSummary({info,shown,grouped}:{info:BrowseInfo;shown:number
     {info.ranked&&<details className={styles.method}>
       <summary>Orden comercial · 14 días</summary>
       <p>Del {shortDate(from)} al {shortDate(through)}. En cada grupo de cinco se priorizan tres referencias por unidades vendidas y dos por facturación. Los artículos sin ventas verificadas quedan al final.</p>
-      {info.caution&&<p>Hay ventas concentradas en pocos compradores.</p>}
       {info.partial&&<p>Algunos artículos tuvieron disponibilidad parcial o sin confirmar.</p>}
     </details>}
   </div>;

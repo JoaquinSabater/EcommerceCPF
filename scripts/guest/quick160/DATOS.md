@@ -54,14 +54,15 @@ de cuentas.
 | unidades | INT | Cantidad neta de devoluciones |
 | centavos | BIGINT | Importe mayorista neto en centavos USD, descontando bonificaciones y créditos una sola vez |
 | continuidad | TINYINT | 1 si hubo ventas netas positivas la última semana y en alguna de las tres anteriores |
-| dispersion | TINYINT | 1 si cumple el control de dispersión de compras del origen, 0 si hay concentración |
+| dispersion | TINYINT, opcional en 1.6.5 | Campo histórico sin uso en la tienda. El cero de origen puede indicar dato sin medir |
 | cobertura | TINYINT | 1 si hubo disponibilidad física los 14 días, 0 si fue parcial o desconocida |
 | verificado | TINYINT | 1 si el origen validó la publicación, los códigos, la identidad y el período completo |
 
 Solo cuentan filas verificadas con continuidad y ambas métricas positivas. El
 servidor elige tres modelos por unidades y otros dos por facturación, desempata
-por la otra métrica, dispersión y código, y evita repetir marca y modelo. La
-concentración y la cobertura parcial generan advertencias. El comprador recibe
+por la otra métrica y código, y evita repetir marca y modelo. Desde 1.6.5 sólo
+se avisa sobre cobertura parcial. La [concentración](../concentration165/LEEME.md)
+se mide exclusivamente dentro del ERP. El comprador recibe
 los productos, el período y los avisos, sin cifras de ventas. Si la vista no
 está disponible, el período no coincide o hay códigos duplicados, se omite el
 ranking. Verificar en réplica el resultado para un mismo corte, familia y lista.

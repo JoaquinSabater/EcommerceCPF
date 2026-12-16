@@ -84,7 +84,6 @@ export function QuickAdvice({data,catalog,lines,disabled,add,specific}:Props){
     {top.length>0&&<section data-quick-section="top">
       <h3>Más vendidos · {data.family}</h3>
       <p>Últimos 14 días completos{data.from&&data.through?' · '+day(data.from)+' al '+day(data.through):''}. Por unidades y facturación.</p>
-      {data.caution&&<p>Hubo ventas concentradas. Considerá probar pocas unidades.</p>}
       {data.partial&&<p>La disponibilidad pudo variar durante el período.</p>}
       <ol>{top.map(product)}</ol>
     </section>}

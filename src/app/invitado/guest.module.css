@@ -174,3 +174,18 @@
   .shop :global(.price):has([data-usd]){font-size:15px}
   .shop:has([data-rate-notice]){padding-bottom:calc(150px + env(safe-area-inset-bottom))}
 }
+.shop[data-account=yes] :global(.bag){margin-left:0}
+@media(max-width:740px){
+  .shop[data-account=yes] :global(.mode){display:none}
+  .shop[data-account=yes] :global(.top){gap:8px}
+}
+@media(max-width:408px){
+  .shop[data-account=yes] :global(.brand){font-size:17px;gap:1px}
+  .shop[data-account=yes] :global(.brand) img{width:28px;height:28px}
+  .shop[data-account=yes] :global(.bag){gap:4px;padding:8px;font-size:12px}
+  .shop[data-account=yes] :global(.top){gap:5px}
+}
+@media(max-width:359px){
+  .shop[data-account=yes] :global(.bag){font-size:0;gap:2px}
+  .shop[data-account=yes] :global(.brand){font-size:16px}
+}

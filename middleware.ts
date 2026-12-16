@@ -105,6 +105,13 @@ export function middleware(request: NextRequest) {
     return res;
   }
 
+  const cuenta165=guestEnabled && process.env.GUEST_ACCOUNT_V165==='1' && process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165==='1';
+  if (pathname === '/api/invitado/cuenta') {
+    if (!cuenta165) return new NextResponse(null,{status:404,headers:noStore});
+    if (request.method!=='POST') return new NextResponse(null,{status:405,headers:{...noStore,Allow:'POST'}});
+    return NextResponse.next();
+  }
+
   if (pathname === '/api/invitado/cotizacion') {
     if (!guestEnabled || process.env.NEXT_PUBLIC_GUEST_ARS_V161 !== '1' ||
         process.env.GUEST_ARS_V161 !== '1' || process.env.GUEST_SHOW_PRICES !== '1')
@@ -127,6 +134,8 @@ export function middleware(request: NextRequest) {
       if (pathname === '/api/invitado/productos' && request.method === 'GET') return NextResponse.next();
       if (pathname === '/api/invitado/productos' && request.method === 'POST' &&
           process.env.GUEST_SEARCH_V151 === '1' && request.headers.get('content-type') === 'application/json') return NextResponse.next();
+      if (pathname !== '/api/invitado/productos' && request.method === 'POST' &&
+          cuenta165 && request.cookies.has('__Secure-cpf-cuenta')) return NextResponse.next();
       if (pathname !== '/api/invitado/productos' && request.method === 'POST' &&
           (!request.cookies.get('auth_user')?.value || !request.cookies.get('auth_token')?.value)) {
         return NextResponse.json({ code: 'LOGIN' }, { status: 401, headers: noStore });

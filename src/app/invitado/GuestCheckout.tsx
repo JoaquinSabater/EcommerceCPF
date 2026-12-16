@@ -8,11 +8,13 @@ import {useGuestCatalogs} from './useGuestCatalogs';
 import {Price,RateNotice} from './GuestMoney';
 import StockReview,{type StockPlan} from './StockReview';
 import css from './guestCheckout.module.css';
+import {ExistingCustomer} from './GuestAccount';
 
 type Props={
   basket:{sku:string;cantidad:number}[];
   request:(body:Record<string,unknown>)=>Promise<unknown>;
   onClose:()=>void;
+  onLogin?:(cuit:string)=>void;
   onDone:(orderId:number,progress?:Progress)=>void;
 };
 type Field=Exclude<keyof GuestProfile,'province'|'city'>;
@@ -72,7 +74,7 @@ function isReview(value:unknown):value is Review{
   return sum===r.totalCents;
 }
 
-export default function GuestCheckout({request,onClose,onDone,basket}:Props){
+export default function GuestCheckout({request,onClose,onDone,basket,onLogin}:Props){
   const enabled=process.env.NEXT_PUBLIC_GUEST_STOCK_V162==='1';
   const [plan,setPlan]=useState<StockPlan|null>(null);
   const [checking,setChecking]=useState(enabled);
@@ -240,7 +242,9 @@ export default function GuestCheckout({request,onClose,onDone,basket}:Props){
       if(enabled&&code==='CHANGED'&&action!=='guestStatus'){
         edit();await inspect(request,true);return;
       }
-      const reason=code&&Object.hasOwn(messages,code)?messages[code]:undefined;
+      const reason=code==='ACCOUNT'&&onLogin
+        ?'Necesitamos verificar la cuenta. Si ya sos cliente, ingresá con tu contraseña. Si no podés ingresar, consultá a tu vendedor. Conservamos tu pedido.'
+        :code&&Object.hasOwn(messages,code)?messages[code]:undefined;
       if(action==='guestStatus'||code==='USED'||(action==='guestConfirm'&&!reason)){
         hold(true);edit(action==='guestStatus'?
           'Todavía no pudimos verificar el envío. Intentá nuevamente o consultanos por WhatsApp antes de armar otro pedido.':
@@ -292,6 +296,7 @@ export default function GuestCheckout({request,onClose,onDone,basket}:Props){
         {!uncertain&&<p>{review?'Revisá tus datos, los modelos, las cantidades y los precios antes de enviar el pedido.':
           'Completá los datos de tu comercio y de entrega. Podés continuar sin crear una contraseña.'}</p>}
       </div>
+      {onLogin&&!uncertain&&<ExistingCustomer disabled={busy} click={()=>onLogin(profile.cuit)}/>}
       {notice&&<div className={css.notice} role="alert" ref={alert} tabIndex={-1}>{notice}</div>}
       {uncertain?<button className={css.primary} disabled={busy} onClick={()=>run('guestStatus')}>
         {busy?'Verificando…':'Verificar envío'}

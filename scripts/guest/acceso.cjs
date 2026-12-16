@@ -38,7 +38,7 @@ const root = modules['../middleware'] = load('middleware.ts');
 const active = load('src/middleware.ts');
 assert.deepEqual(active.config.matcher, ['/invitado', '/invitado/seleccion', '/api/invitado/seleccion',
   '/api/invitado/arm', '/api/invitado/productos', '/api/invitado/catalogos',
-  '/api/invitado/cotizacion', '/invitado/activar', '/api/invitado/activar', '/api/invitado/revisar', '/api/invitado/confirmar']);
+  '/api/invitado/cotizacion', '/invitado/activar', '/api/invitado/activar', '/api/invitado/cuenta', '/api/invitado/revisar', '/api/invitado/confirmar']);
 function request(url, method = 'GET', cookie = '') {
   const req = new server.NextRequest(base + url, { method, headers: { cookie, 'user-agent': 'QA local' } });
   const handler = active.config.matcher.includes(req.nextUrl.pathname) ? active : root;

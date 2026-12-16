@@ -31,7 +31,7 @@ test('Catálogo · repite 3 por unidades y 2 por importe, resuelve cruces y no p
   const result=await rankAvailable(db,available);
   assert.deepEqual(ids(result),[1,2,3,12,11,4,5,6,10,9,7,8].map(sku));
   assert.equal(result.ranked,true);
-  assert.equal(result.caution,true);
+  assert.equal(result.caution,false);
   assert.equal(result.partial,true);
   assert.equal(db.calls.length,1);
   const [[sql,[keys,from,through]]]=db.calls;
@@ -79,10 +79,25 @@ test('Catálogo · verificación y continuidad obligatorias, conserva el resto p
   const db=mock([...changes.map((c,i)=>({...sale(i+1),...c})),sale(9),sale(10)]);
   const available=range(11).reverse().map(item);
   const result=await rankAvailable(db,available);
-  assert.deepEqual(ids(result),[9,10,11,8,7,6,5,4,3,2,1].map(sku));
+  assert.deepEqual(ids(result),[5,9,10,11,8,7,6,4,3,2,1].map(sku));
   assert.equal(result.ranked,true);
   assert.equal(result.partial,false);
   assert.equal(result.caution,false);
+});
+
+test('Catálogo y diseños · el ERP puede omitir la dispersión sin modificar los empates',async()=>{
+  const available=range(6).reverse().map(n=>({...item(n),designKey:'uno'}));
+  const rows=range(6).map(n=>({...sale(n),unidades:20,centavos:1500,
+    dispersion:[0,null,'0',undefined,1,'1'][n-1]}));
+  for(const evaluate of [rankAvailable,rankByDesign]){
+    const db=mock(rows);
+    const out=await evaluate(db,available);
+    assert.doesNotMatch(db.calls[0][0],/dispersion/i);
+    assert.equal(out.ranked,true);
+    assert.deepEqual(ids(out),range(6).map(sku));
+    assert.equal(out.caution,false);
+    assert.equal(out.partial,false);
+  }
 });
 
 test('Catálogo · ausencia, duplicación y falla conservan la relevancia sin inventar ranking',async()=>{

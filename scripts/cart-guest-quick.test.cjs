@@ -66,7 +66,7 @@ test('3 referencias por unidades + 2 por importe, sin repetir equipo ni revelar 
   assert.deepEqual(codes(quick.top),[1,3,4,20,19].map(sku));
   assert.deepEqual(codes(quick.more),[6,7,8,9,10].map(sku));
   assert.equal(quick.from,periodo.from);assert.equal(quick.through,periodo.through);
-  assert.equal(quick.partial,true);assert.equal(quick.caution,true);
+  assert.equal(quick.partial,true);assert.equal(quick.caution,false);
   assert.doesNotMatch(JSON.stringify(quick),/"(item_id|centavos|unidades|verificado|kind|continuidad|spread|amount|units|libre|sinonimos)":/);
   assert.equal(quick.minimumCents,20000);
   assert.deepEqual(quick.benefits,[{label:'Meta de ensayo',targetCents:25000,until:benefit.hasta}]);
@@ -85,10 +85,22 @@ test('Omitir falta de stock, lista discordante, período o controles inválidos 
   rank[6].centavos=-1;
   rank[7].unidades=0;
   rank[8].dispersion=null;
-  assert.deepEqual(codes((await run()).quick.top),[10,11,12,20,19].map(sku));
+  assert.deepEqual(codes((await run()).quick.top),[9,10,11,20,19].map(sku));
   rank.push({...rank[9]});
   assert.deepEqual((await run()).quick.top,[]);
   assert.deepEqual((await run({familia:''})).quick.more,[]);
+});
+
+test('Sugerencias · la dispersión heredada, ausente o nula no ordena ni alerta',async()=>{
+  const {run,rank,sku}=fixture();
+  for(const [i,r] of rank.entries()){
+    r.unidades=25;r.centavos=10000;
+    r.dispersion=[0,null,'0',undefined,'1',1][i%6];
+  }
+  const {quick}=await run();
+  assert.deepEqual(codes(quick.top),[1,2,3,4,5].map(sku));
+  assert.equal(quick.caution,false);
+  assert.equal(quick.partial,false);
 });
 
 test('Sin vistas de apoyo el catálogo sigue operativo, con surtido sin ranking ni beneficios inventados',async()=>{

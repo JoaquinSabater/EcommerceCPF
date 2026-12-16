@@ -25,7 +25,7 @@ export function quickWindow(now:number){
   return {from:day(14),through:day(1)};
 }
 
-export type Sale={sku:string; units:number; amount:number; spread:boolean; full:boolean};
+export type Sale={sku:string; units:number; amount:number; full:boolean};
 const bit=(value:unknown)=>value===1||value==='1'||value===0||value==='0';
 function positive(value:unknown){
   return (typeof value==='number'||typeof value==='string'&&/^[1-9]\d*$/.test(value))&&
@@ -34,10 +34,12 @@ function positive(value:unknown){
 
 // Fuentes opcionales e independientes. La ausencia de cualquiera de las dos
 // vistas deja la función correspondiente sin datos y conserva el catálogo.
+// 1.6.5 · El cero histórico de dispersión significa «sin medir». El indicador
+// se evalúa sólo en el ERP. Para versiones anteriores se mantiene caution en falso.
 async function sales(db:DB,group:string[],from:string,through:string):Promise<Sale[]>{
   if(!group.length)return [];
   const [rows]=await db.execute<RowDataPacket[]>(
-    `SELECT r.sku, r.unidades, r.centavos, r.continuidad, r.dispersion, r.cobertura, r.verificado
+    `SELECT r.sku, r.unidades, r.centavos, r.continuidad, r.cobertura, r.verificado
        FROM carrito_invitado_ranking_arm r
        JOIN JSON_TABLE(?, '$[*]' COLUMNS(sku VARCHAR(30) PATH '$')) g ON g.sku=r.sku
       WHERE r.desde=? AND r.hasta=? LIMIT 10001`,[JSON.stringify(group),from,through]);
@@ -46,10 +48,10 @@ async function sales(db:DB,group:string[],from:string,through:string):Promise<Sa
     // Una publicación ambigua no permite afirmar un orden de ventas.
     if(!valid.has(r.sku)||seen.has(r.sku))return [];
     seen.add(r.sku);
-    if(![r.continuidad,r.dispersion,r.cobertura,r.verificado].every(bit)||
+    if(![r.continuidad,r.cobertura,r.verificado].every(bit)||
        !Number(r.verificado)||!Number(r.continuidad)||!positive(r.unidades)||!positive(r.centavos))continue;
     rank.push({sku:r.sku,units:Number(r.unidades),amount:Number(r.centavos),
-      spread:!!Number(r.dispersion),full:!!Number(r.cobertura)});
+      full:!!Number(r.cobertura)});
   }
   return rank;
 }
@@ -73,7 +75,7 @@ async function benefits(db:DB,now:number):Promise<Benefit[]>{
 }
 
 const phone=(p:GuestProduct)=>JSON.stringify([p.brand,p.model].map(k=>k.toLowerCase().replace(/\s+/g,'')));
-const order=(a:Sale,b:Sale)=>Number(b.spread)-Number(a.spread)||a.sku.localeCompare(b.sku);
+const order=(a:Sale,b:Sale)=>a.sku.localeCompare(b.sku);
 const units=(a:Sale,b:Sale)=>b.units-a.units||b.amount-a.amount||order(a,b);
 const amount=(a:Sale,b:Sale)=>b.amount-a.amount||b.units-a.units||order(a,b);
 
@@ -161,6 +163,6 @@ export async function guestQuick(db:DB,ctx:Context):Promise<GuestQuick>{
   const active=ctx.priced?await benefits(db,Date.now()).catch(()=>[]):[];
   const valid=period.through===quickWindow(Date.now()).through;
   return {family,...period,top:valid?top:[],more,alternatives:options,
-    caution:valid&&notices.some(r=>!r.spread),partial:valid&&notices.some(r=>!r.full),
+    caution:false,partial:valid&&notices.some(r=>!r.full),
     benefits:active,...(ctx.priced&&process.env.GUEST_FIRST_MIN_CENTS==='20000'?{minimumCents:20000}:{})};
 }

@@ -10,6 +10,7 @@ import type {PoolConnection,RowDataPacket} from 'mysql2/promise';
 import {db} from '@/data/mysql';
 import {POST as signIn} from '@/app/api/auth/login/route';
 import {verifyAuth,isAdmin} from './auth';
+import {accountEnabled,activeAccount,cookie165} from './guestSession';
 import {activeList,isGuestSku,requireGuestLab,guestRows,project} from './guestCatalog';
 import {confirmGuest,reviewGuest,requireArmFirst,type ArmFirst} from './guestOrder';
 import {captureOpportunity,requestOpportunity,opportunityStatus,bindOpportunity,
@@ -135,7 +136,7 @@ export async function armSelection(req:NextRequest){
         let arm:State['arm'];
         if(old){
           check(!old.state.revoked,'GONE',404);
-          check(!!old.state.arm===digital,'CHECK',409);
+          check(!old.state.existingFrom&&!!old.state.arm===digital,'CHECK',409);
         }
         if(digital){
           // La identidad y el primer origen se cotejan incluso si el PDF ya se emitió.
@@ -305,6 +306,9 @@ async function webGuest(req:NextRequest,key:string,b:Payload){
   requirePending();
   check(!req.cookies.has('auth_token')&&!req.cookies.has('auth_user')&&!req.cookies.has('prospecto_token'),'ACCOUNT',403);
   const {action,cartId}=b;
+  if(accountEnabled()&&req.cookies.has(cookie165)&&action!=='guestStatus'){
+    check(!await activeAccount(db,req,process.env.JWT_SECRET!),'ACCOUNT',403);
+  }
   check(typeof action==='string'&&Object.hasOwn(guestFields,action)&&ref32(cartId));
   shape(b,['source','action','cartId','items',...guestFields[action]]);
   const name='__Secure-cpf-web-guest';
@@ -332,11 +336,16 @@ export async function customerSelection(req:NextRequest){
       const ip=req.headers.get('x-real-ip')||req.headers.get('x-forwarded-for')||'unknown';
       check(getRateLimiter().check('guest-stock:'+ip,30,60000).allowed,'LIMIT',429);
     }
+    if(accountEnabled()&&(b.action==='guestReview'||b.action==='useAccount')){
+      const ip=req.headers.get('x-real-ip')||req.headers.get('x-forwarded-for')||'local';
+      check(getRateLimiter().check('check165:'+sha(ip),30,60000).allowed,'LIMIT',429);
+    }
     if(b.source==='web')return await webGuest(req,key,b);
     const {ref,action}=b;
     check(ref64(ref)&&typeof action==='string');
     const fields:Record<string,string[]>={open:[],verify:['code'],login:['cuil','password'],signup:['version'],
       save:['version','items'],review:['version'],confirm:['version','expires','proof']};
+    if(accountEnabled())fields.useAccount=['version'];
     const pending=Object.hasOwn(guestFields,action);
     if(pending)fields[action]=['version',...guestFields[action]];
     check(Object.hasOwn(fields,action));
@@ -354,7 +363,31 @@ export async function customerSelection(req:NextRequest){
       live(d);
       const s=d.state;
       if(s.arm)check(digitalEnabled(),'OFF',404);
-      if(current.user)check(current.user.id===s.accountId,'GONE',404);
+      if(action==='useAccount'){
+        // Sólo después de verificar el enlace por código y la contraseña de la cuenta.
+        check(s.arm&&!s.pendingId&&!s.accountId&&!s.signup&&established(req,key,d),'ACCOUNT',403);
+        check(s.version===b.version,'STALE',409);
+        const row=await activeAccount(cx,req,process.env.JWT_SECRET!,true);
+        check(row&&row.doc.length===11,'ACCOUNT',403);
+        const [match]=await cx.execute<RowDataPacket[]>(`SELECT r.id FROM arm_oportunidades o
+          JOIN arm_mapa_crm m ON m.prospecto_id=o.prospecto_id JOIN prospectos r ON r.id=m.crm_id
+          WHERE o.serie=? AND o.titular=? AND o.prospecto_id=? AND o.canal='whatsapp' AND o.captador='ARM_CAPTACION_DIGITAL'
+            AND o.cliente_id IS NULL AND o.pedido_id IS NULL AND o.solicitada=0 AND r.convertido=0 AND r.vendedor_id=?
+            AND REGEXP_REPLACE(r.cuit,'[^0-9]','')=? AND NOT EXISTS (SELECT 1 FROM clientes c WHERE c.prospecto_id=r.id)
+            AND NOT EXISTS (SELECT 1 FROM pedido_preliminar p WHERE p.prospecto_id=r.id) FOR UPDATE`,
+          [d.serie,d.titular,s.arm.prospectId,armSeller(),row.doc]);
+        check(match.length===1&&!(await receipt(cx,s)),'ACCOUNT',403);
+        await enabled(cx,row.id);
+        // Nunca cambiar la ficha, el vendedor ni atribuir una venta nueva al captador.
+        s.existingFrom=s.arm.prospectId;delete s.arm;delete s.otp;
+        s.accountId=row.id;s.version++;s.edited=true;
+        await persist(cx,d);
+        return view(s);
+      }
+      if(s.existingFrom)check(accountEnabled(),'OFF',404);
+      // La sesión clásica nunca reemplaza el código de un enlace de prospecto.
+      const prospectLink=accountEnabled()&&!!s.arm&&!s.accountId;
+      if(current.user&&!prospectLink)check(current.user.id===s.accountId,'GONE',404);
       if(loginId!==undefined)check(loginId===s.accountId,'GONE',404);
       if(action==='verify'){
         check(!s.accountId&&typeof b.code==='string'&&/^\d{8}$/.test(b.code),'LOGIN',401);
@@ -368,9 +401,13 @@ export async function customerSelection(req:NextRequest){
         await persist(cx,d);
         return session(key,d,view(s,await receipt(cx,s),s.pendingId?await guestStage(cx,s.pendingId,s.intent):undefined));
       }
-      check(loginId||current.user||established(req,key,d),'LOGIN',401);
+      const webUser=accountEnabled()&&(req.cookies.has(cookie165)||!!current.user)
+        ?await activeAccount(cx,req,process.env.JWT_SECRET!,true):null;
+      if(webUser&&s.accountId)check(webUser.id===s.accountId,'GONE',404);
+      if((webUser||current.user)&&!s.accountId&&((pending&&action!=='guestStatus')||action==='signup'))check(false,'ACCOUNT',403);
+      check(loginId||(current.user&&!prospectLink)||(webUser&&s.accountId===webUser.id)||established(req,key,d),'LOGIN',401);
       if(pending){
-        check(s.arm&&s.accountId===null&&!current.user,'ACCOUNT',403);
+        check(s.arm&&s.accountId===null&&(!current.user||(prospectLink&&action==='guestStatus')),'ACCOUNT',403);
         check(b.version===s.version,'STALE',409);
         const result=await guestAction(cx,key,{draft:d,subject:d.titular,attempt:s.intent,
           items:s.items.map(({sku,cantidad})=>({sku,cantidad}))},b);
@@ -429,7 +466,7 @@ export async function customerSelection(req:NextRequest){
         return reply({...checked,canConfirm:process.env.GUEST_CART_CHECKOUT==='1'});
       }
       check(action==='confirm'&&process.env.GUEST_CART_CHECKOUT==='1','OFF',404);
-      return {id,selection,arm};
+      return {id,selection,arm,webSession:!!webUser};
     });
     if(outcome instanceof Response)return outcome;
     const {id,selection,arm}=outcome;
@@ -438,6 +475,7 @@ export async function customerSelection(req:NextRequest){
     const result=await confirmGuest(id,{...selection,proof:b.proof,expires:b.expires},policy,async cx=>{
       const d=await findDraft(cx,'enlace',hash);
       live(d);
+      if(outcome.webSession)check((await activeAccount(cx,req,process.env.JWT_SECRET!,true))?.id===id,'ACCOUNT',403);
       check(d.state.accountId===id&&d.state.version===b.version&&d.state.intent===selection.cartId,'STALE',409);
       check(!!arm===!!d.state.arm,'CHECK',409);
       if(arm)check(d.serie===arm.series&&d.titular===arm.subject,'CHECK',409);

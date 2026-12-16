@@ -226,6 +226,13 @@ export async function pendingCheckout(cx:CX,key:string,v:Visitor,body:Payload){
   const profile=normalizeGuestProfile(body.profile);
   check(profile,'INVALID',400);
   const ivaLabel=await masters(cx,profile,action==='guestConfirm');
+  // Sin búsqueda pública de CUIT. Sólo se indica que hace falta verificar la
+  // identidad tras revisar la ficha completa. El alta vuelve a comprobar bajo bloqueo.
+  if(action==='guestReview'&&process.env.GUEST_ACCOUNT_V165==='1'&&process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165==='1'){
+    const found=await rows(cx,"SELECT 1 FROM clientes WHERE REGEXP_REPLACE(cuit_dni,'[^0-9]','')=? "+
+      "OR LOWER(TRIM(email))=? OR REGEXP_REPLACE(telefono,'[^0-9]','')=? LIMIT 1",[profile.cuit,profile.email,profile.phone]);
+    check(!found.length,'ACCOUNT',403);
+  }
   const mapped=draft?await mappedProspect(cx,draft,profile,seller):null;
   const items=pendingItems(v.items);
   const deadline=action==='guestReview'?Date.now()+600000:body.expires;
