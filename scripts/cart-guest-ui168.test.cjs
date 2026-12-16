@@ -65,10 +65,14 @@ async function screen(channel,replies,storage=store(),config=env,search='',activ
       const output=ts.transpileModule(readFileSync(src,'utf8'),{compilerOptions:{
         jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
       compiled.set(name,compileFunction(output.outputText,
-        ['require','exports','process','fetch','window','sessionStorage','location'],{filename:src}));
+        ['require','exports','process','fetch','window','sessionStorage','location','FormData'],{filename:src}));
     }
     const out={};
-    compiled.get(name)(resolve,out,{env:config},fetch,browser,sessionStorage,location);
+    class FormDataStub{
+      constructor(form){this.form=form}
+      get(field){return this.form[field]}
+    }
+    compiled.get(name)(resolve,out,{env:config},fetch,browser,sessionStorage,location,FormDataStub);
     return out;
   }
   modules.accountRecovery168=load('accountRecovery168.ts');
@@ -78,6 +82,14 @@ async function screen(channel,replies,storage=store(),config=env,search='',activ
   const button=label=>visit(tree).find(el=>el?.type==='button'&&(display(el)===label||el.props['aria-label']===label));
   return {calls,button,text:()=>display(tree),props:()=>visit(tree).map(el=>el?.props).filter(Boolean),
     async signIn(){session.active=true;accountChange(true,true);await idle();render()},
+    async verify(code){
+      const form=visit(tree).find(el=>el?.type==='form'&&display(el).includes('Verificar código'));
+      assert(form);
+      const currentTarget={code,reset(){this.code=''}};
+      form.props.onSubmit({preventDefault(){},currentTarget});
+      assert.equal(currentTarget.code,'');
+      await idle();render();
+    },
     async click(label){
     const node=button(label);
     assert(node&&!node.props.disabled,'Falta botón habilitado '+label);
@@ -315,5 +327,39 @@ test('Réplica WhatsApp · una selección de invitado conserva la edición indep
   assert.deepEqual(page.calls.map(c=>c.action),['open']);
   const signed=await screen('wa',[anonymous],new Map(),config);
   assert(!signed.button('Comprar como invitado')&&!signed.button('Solicitar alta'));
-  assert.match(signed.text(),/enlace asociado a tu cuenta/);
+  assert.match(signed.text(),/Verificaremos que esta selección corresponda a tu cuenta/);
+});
+
+test('Réplica WhatsApp · ingresar, verificar en ERP y retomar el vínculo interrumpido con la misma versión',async()=>{
+  const verified={verified:true,version:8};
+  const storage=new Map();
+  const page=await screen('wa',[{status:401},{status:401},verified,new Error('corte'),verified,draft],storage,replica,'',false);
+  assert.match(page.text(),/ingresá primero a tu cuenta/);
+  await page.signIn();
+  assert.match(page.text(),/Código de vinculación/);
+  assert(!page.button('Usar mi cuenta'));
+  await page.verify('00000000');
+  assert.equal(page.calls.at(-1).action,'verify');
+  assert(!page.button('Revisar pedido')&&!page.button('Comprar como invitado'));
+  await page.click('Usar mi cuenta');
+  assert(!page.button('Revisar pedido'));
+  await page.click('Recargar selección');
+  await page.click('Usar mi cuenta');
+  assert(page.button('Revisar pedido'));
+  assert.match(page.text(),/20 códigos · 83 unidades/);
+  assert.deepEqual(page.calls.map(c=>c.action),['open','open','verify','useAccount','open','useAccount']);
+  for(const call of page.calls.filter(c=>c.action==='useAccount'))
+    assert.deepEqual(call,{url:'/api/invitado/seleccion',ref,action:'useAccount',version:8});
+  assert.equal(storage.size,0);
+});
+
+test('Réplica WhatsApp · un estado vacío conciliado requiere una nueva revisión explícita',async()=>{
+  const page=await screen('wa',[{...draft,recoveryRequired:true},{state:'empty',canConfirm:false},quote],new Map(),replica);
+  await page.click('Comprobar mi pedido');
+  assert(!page.button('Confirmar pedido'));
+  assert.match(page.text(),/Volvé a revisar/);
+  assert.deepEqual(page.calls.map(c=>c.action),['open','recover']);
+  await page.click('Revisar pedido');
+  assert(page.button('Confirmar pedido'));
+  assert.deepEqual(page.calls.map(c=>c.action),['open','recover','review']);
 });

@@ -1,4 +1,4 @@
-// 1.6.10 · Salida única al servicio de cuentas en una réplica aislada.
+// 1.6.11 · Salida única al servicio de cuentas en una réplica aislada.
 import {createHash,randomBytes} from 'node:crypto';
 import type {NextRequest} from 'next/server';
 import type {ResultSetHeader,RowDataPacket} from 'mysql2/promise';
@@ -31,31 +31,57 @@ async function session(req:NextRequest,customerId:number){
   await requireGuestLab(db);
   return {session:hash.toString('hex'),customerId};
 }
-async function request(input:Exchange1610){
+const only=(o:Record<string,unknown>,...keys:string[])=>
+  Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
+
+// Una respuesta sin identidad sólo sirve para informar un error. Nunca autoriza
+// una compra, acredita un comprobante ni permite levantar un envío pendiente.
+async function envelope(input:Exchange1610){
   let res:unknown;
   try{res=await exchange1610(input)}catch{return offline()}
-  if(!obj(res)||res.customerId!==input.customerId||!obj(res.result)||
-      (res.purchase!=='first'&&res.purchase!=='repeat'))return offline();
+  if(!obj(res))return offline();
+  if(only(res,'result')||!('result' in res)){
+    const error=only(res,'result')?res.result:res;
+    if(obj(error)&&(only(error,'code')||(only(error,'code','canConfirm')&&error.canConfirm===false))){
+      if(error.code==='LOGIN')throw new ErpIssue('LOGIN',401);
+      if(error.code==='ACCOUNT')throw new ErpIssue('ACCOUNT',403);
+      if(error.code==='INVALID')return invalid();
+      if(error.code==='USED'||error.code==='REVIEW'||error.code==='CHECK')return pending();
+    }
+    return offline();
+  }
+  const historical=input.route==='estado'&&only(res,'customerId','result');
+  if(res.customerId!==input.customerId||!obj(res.result)||(!historical&&
+      (!only(res,'customerId','purchase','result')||(res.purchase!=='first'&&res.purchase!=='repeat'))))return offline();
   return {result:res.result,purchase:res.purchase};
+}
+async function request(input:Exchange1610){
+  const {result,purchase}=await envelope(input);
+  if(purchase!=='first'&&purchase!=='repeat')return offline();
+  return {result,purchase};
 }
 export async function replicaSession(req:NextRequest,customerId:number){
   const auth=await session(req,customerId);
   const {result}=await request({...auth,route:'cuenta',body:{action:'status'}});
   return result.signedIn===true&&Object.keys(result).length===1;
 }
-async function identify(input:Selection,policy:Policy){
+async function operation(input:Selection,policy:Policy){
   const {base,items}=context(input);
   if(input.link&&!hex(input.link.ref))return invalid();
   if(policy.first!==20000||policy.repeat!==0||policy.key.length<32)return offline();
   const auth=await session(policy.req,input.customerId);
-  const {result,purchase}=await request({...auth,route:'cuenta',body:{action:'status'}});
-  if(result.signedIn!==true||Object.keys(result).length!==1)throw new ErpIssue('LOGIN',401);
   const id=digest([base.channel,base.operation]);
   const selection=digest([base.selection,input.link?.ref]);
-  return {auth,purchase,id,selection,items};
+  return {auth,id,selection,items};
+}
+type Operation=Awaited<ReturnType<typeof operation>>;
+async function identify(op:Operation){
+  const {result,purchase}=await request({...op.auth,route:'cuenta',body:{action:'status'}});
+  if(result.signedIn!==true||!only(result,'signedIn'))throw new ErpIssue('LOGIN',401);
+  return {...op,purchase};
 }
 type Verified=Awaited<ReturnType<typeof identify>>;
-async function current({id,selection}:Verified){
+async function current({id,selection}:Operation){
   const [rows]=await db.execute<RowDataPacket[]>('SELECT seleccion,estado,revision,sello,acuse FROM carrito_envio_1610 WHERE operacion=?',[id]);
   const r=rows[0];
   if(!r)return null;
@@ -64,9 +90,53 @@ async function current({id,selection}:Verified){
   if(r.estado==='recorded'&&!positive(r.acuse))return offline();
   return {state:r.estado as State,orderId:r.acuse as number|null,revision:r.revision as Buffer,seal:r.sello as Buffer|null};
 }
+// El estado no depende de que hoy exista una clasificación de compra.
+// El ERP valida la sesión, el titular, la referencia, la versión y los renglones.
+async function statusOf(input:Selection,op:Operation){
+  const {channel,cartId,link}=input;
+  const body={channel,cartId,items:op.items,...(link?{ref:link.ref,version:link.version}:{})};
+  const {result:r}=await envelope({...op.auth,route:'estado',body});
+  if(r.state==='recorded'&&only(r,'state','orderId')&&positive(r.orderId))return r.orderId;
+  if(r.state==='pending'&&only(r,'state'))return 'pending';
+  if(r.state==='empty'&&only(r,'state'))return 'empty';
+  if(!only(r,'code','canConfirm')||r.canConfirm!==false)return offline();
+  if(r.code==='LOGIN')throw new ErpIssue('LOGIN',401);
+  if(r.code==='ACCOUNT')throw new ErpIssue('ACCOUNT',403);
+  if(r.code==='INVALID')return invalid();
+  if(r.code==='USED'||r.code==='REVIEW'||r.code==='CHECK')return 'pending';
+  if(r.code==='STALE'||r.code==='EXPIRED'||r.code==='CHANGED')throw new ErpIssue(r.code,409);
+  return offline();
+}
+
+// Releer la fila después del intercambio. Otra pestaña puede haber obtenido
+// el turno de envío mientras se consultaba al ERP. Nunca borrar un pendiente.
+async function reconcile(input:Selection,op:Operation,releaseQuote=false){
+  const status=await statusOf(input,op);
+  const row=await current(op);
+  if(typeof status==='number'){
+    if(!row){
+      await db.execute("INSERT INTO carrito_envio_1610(operacion,seleccion,estado,revision,acuse) "+
+        "VALUES(?,?,'recorded',?,?) ON DUPLICATE KEY UPDATE operacion=operacion",
+        [op.id,op.selection,randomBytes(16),status]);
+    }else if(row.state!=='recorded'){
+      await db.execute("UPDATE carrito_envio_1610 SET estado='recorded',sello=NULL,acuse=? "+
+        "WHERE operacion=? AND seleccion=? AND revision=? AND estado=?",
+        [status,op.id,op.selection,row.revision,row.state]);
+    }
+    if((await current(op))?.orderId!==status)return pending();
+    return {orderId:status,recoveryRequired:false};
+  }
+  if(status==='pending'||row?.state==='pending'||row?.state==='recorded'||
+     (releaseQuote&&row?.state==='reviewing'))return {recoveryRequired:true};
+  if(releaseQuote&&row?.state==='quote'){
+    const [cleared]=await db.execute<ResultSetHeader>("UPDATE carrito_envio_1610 SET estado='rejected',sello=NULL "+
+      "WHERE operacion=? AND seleccion=? AND revision=? AND estado='quote'",[op.id,op.selection,row.revision]);
+    check(cleared.affectedRows);
+  }
+  return {recoveryRequired:false};
+}
 export async function replicaStatus(input:Selection,policy:Policy){
-  const row=await current(await identify(input,policy));
-  return {recoveryRequired:row?.state==='pending',orderId:row?.orderId??undefined};
+  return reconcile(input,await operation(input,policy));
 }
 
 function readChanges(raw:unknown,items:Selection['items']):GuestDifference[]{
@@ -119,12 +189,16 @@ export async function replicaAccount(input:Input,policy:Policy){
   if(confirm&&(!hex(proof)||!positive(expires)||input.accepted!==true))return invalid();
   if(previousCents!==undefined&&(confirm||!Array.isArray(previousCents)||previousCents.length!==input.items?.length||
      !previousCents.every(n=>positive(n)&&n<=2147483647)))return invalid();
-  const v=await identify(input,policy);
+  const op=await operation(input,policy);
+  const status=await reconcile(input,op,recover);
+  if(status.orderId)return confirm?{orderId:status.orderId,repeated:true}:{orderId:status.orderId,recovered:true};
+  if(status.recoveryRequired)return pending();
+  if(recover)return {state:'empty' as const,canConfirm:false};
+  const v=await identify(op);
   const {auth,purchase,items}=v;
   const row=await current(v);
-  if(row?.orderId)return confirm?{orderId:row.orderId,repeated:true}:{orderId:row.orderId,recovered:true};
-  if(row?.state==='pending'&&!recover)return pending();
-  let rev=randomBytes(16) as Buffer;
+  if(row?.state==='pending'||row?.state==='recorded')return pending();
+  const rev=randomBytes(16);
   if(confirm){
     if(process.env.GUEST_CART_CHECKOUT!=='1')throw new ErpIssue('OFF',404);
     if(!row||row.state!=='quote'||!row.seal?.equals(proofKey(v,proof,expires)))throw new ErpIssue('CHANGED',409);
@@ -133,9 +207,6 @@ export async function replicaAccount(input:Input,policy:Policy){
     const [lock]=await db.execute<ResultSetHeader>("UPDATE carrito_envio_1610 SET estado='pending',revision=?,sello=NULL "+
       "WHERE operacion=? AND seleccion=? AND revision=? AND estado='quote' AND sello=?",[rev,v.id,v.selection,row.revision,row.seal]);
     check(lock.affectedRows);
-  }else if(recover){
-    if(row?.state!=='pending')return pending();
-    rev=row.revision;
   }else{
     const prior=await beginReview(v,rev);
     if(prior)return {orderId:prior,recovered:true};
@@ -143,8 +214,8 @@ export async function replicaAccount(input:Input,policy:Policy){
   const acceptance=confirm?{accepted:true,proof,expires}:{};
   const route=link?'seleccion':confirm?'confirmar':'revisar';
   const body=link?{ref:link.ref,version:link.version,action:confirm?'confirm':'review',...acceptance}:
-    {cartId,items,...(!recover&&previousCents?{previousCents}:{}),...acceptance};
-  const from=confirm||recover?'pending':'reviewing';
+    {cartId,items,...(previousCents?{previousCents}:{}),...acceptance};
+  const from=confirm?'pending':'reviewing';
   let settled=false;
   try{
     const response=await request({...auth,route,body});
@@ -154,18 +225,18 @@ export async function replicaAccount(input:Input,policy:Policy){
       await finish(v,rev,from,'recorded',null,r.orderId);
       return confirm?{orderId:r.orderId,repeated:r.repeated===true}:{orderId:r.orderId,recovered:true};
     }
-    // Revisar puede emitir una nueva cotización. Eso no acredita ausencia del pedido.
-    if(recover||response.purchase!==purchase)return pending();
+    if(response.purchase!==purchase)return pending();
     if('code' in r){
-      if(['REVIEW','USED'].includes(String(r.code)))return pending();
+      if(['REVIEW','USED'].includes(String(r.code))||(confirm&&r.code==='CHECK'))return pending();
+      if(!only(r,'code','canConfirm',...(r.code==='DIFFERENCES'?['differences']:[])))return offline();
       if(r.canConfirm!==false||typeof r.code!=='string'||
         !['EXPIRED','CHANGED','STALE','DIFFERENCES','ACCOUNT','LOGIN','INVALID','OFF','STOCK','CHECK'].includes(r.code))return offline();
       const changes=r.code==='DIFFERENCES'?readChanges(r.differences,items):undefined;
       await finish(v,rev,from,'rejected');
       settled=true;
-      throw new ErpIssue(r.code,r.code==='LOGIN'?401:r.code==='ACCOUNT'?403:409,changes);
+      throw new ErpIssue(r.code,r.code==='LOGIN'?401:r.code==='ACCOUNT'?403:r.code==='INVALID'?400:409,changes);
     }
-    if(confirm||!hex(r.proof)||r.canConfirm!==true||!positive(r.expires)||r.expires>Date.now()+900000)return offline();
+    if(confirm||!only(r,'lines','totalCents','canConfirm','proof','expires')||!hex(r.proof)||r.canConfirm!==true||!positive(r.expires)||r.expires>Date.now()+900000)return offline();
     const {lines,totalCents,minimumCents}=prices({lines:r.lines,totalCents:r.totalCents,expires:r.expires,
       allowed:true,currency:'USD',revision:r.proof,purchase},items,policy);
     const changes=previousCents?lines.flatMap((l,i)=>l.cents===previousCents[i]?[]:
@@ -176,7 +247,7 @@ export async function replicaAccount(input:Input,policy:Policy){
     return {lines,totalCents,minimumCents,expires:r.expires,proof:r.proof,canConfirm};
   }catch(e){
     if(settled)throw e;
-    if(confirm||recover)return pending();
+    if(confirm)return pending();
     await finish(v,rev,'reviewing',e instanceof ErpIssue&&e.code==='ERP_PENDING'?'pending':'rejected');
     throw e;
   }

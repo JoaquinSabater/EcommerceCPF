@@ -1,9 +1,11 @@
 // Sesión exclusiva de la tienda de invitados. El navegador sólo recibe un identificador aleatorio.
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import type {NextRequest} from 'next/server';
-import type {Pool,RowDataPacket} from 'mysql2/promise';
+import type {Pool,ResultSetHeader,RowDataPacket} from 'mysql2/promise';
 import {requireGuestLab} from './guestCatalog';
 import {accountEnabled} from './armMode';
+import {replicaMode} from './erp168';
+import {event1611} from './erpTransport168';
 import {verifyAuth,isAdmin} from './auth';
 
 type DB=Pick<Pool,'execute'>;
@@ -36,14 +38,54 @@ function binding(key:string,r:Row){
   return createHmac('sha256',key).update(JSON.stringify(['guest/session/165',process.env.GUEST_CART_ORIGIN,
     r.id,r.doc,r.account,r.hash])).digest();
 }
+// El proceso privado recibe sólo la huella. Su acuse es obligatorio incluso si
+// la sesión local se creó correctamente. No invocarlo con bloqueos de MySQL.
+async function notify(action:'login'|'logout',ref:Buffer){
+  const r=await event1611({action,session:ref.toString('hex')});
+  if(!r||typeof r!=='object'||!('ok' in r)||r.ok!==true||Object.keys(r).length!==1)
+    throw Error('SESSION');
+}
+async function remove(db:DB,ref:Buffer){
+  const [deleted]=await db.execute<ResultSetHeader>('DELETE FROM carrito_sesion_165 WHERE huella=?',[ref]);
+  return deleted.affectedRows===1;
+}
+export async function closeSession(db:DB,ref:Buffer){
+  // Sin la fila local tampoco se puede resolver el vínculo si falla el aviso de baja.
+  if(await remove(db,ref)&&replicaMode())await notify('logout',ref);
+}
 export async function issueSession(db:DB,req:NextRequest,key:string,row:Row){
   const token=randomBytes(32).toString('hex');
   const previous=sessionRef(req);
-  if(previous)await db.execute('DELETE FROM carrito_sesion_165 WHERE huella=?',[previous]);
-  await db.execute('DELETE FROM carrito_sesion_165 WHERE vence<=? LIMIT 50',[Date.now()]);
+  const replaced=previous&&await remove(db,previous)?previous:null;
+  // En réplica no barrer huellas ajenas sin notificar la baja. Recoger una
+  // vencida por acceso, con bloqueo acotado. La validez se controla al resolver.
+  let expired:Buffer|undefined;
+  if(replicaMode()){
+    const [rows]=await db.execute<RowDataPacket[]>(
+      'SELECT huella FROM carrito_sesion_165 WHERE vence<=? ORDER BY vence LIMIT 1 FOR UPDATE SKIP LOCKED',[Date.now()]);
+    if(rows[0]&&await remove(db,rows[0].huella))expired=rows[0].huella;
+  }else await db.execute('DELETE FROM carrito_sesion_165 WHERE vence<=? LIMIT 50',[Date.now()]);
   await db.execute('INSERT INTO carrito_sesion_165(huella,cliente_id,vinculo,vence) VALUES(?,?,?,?)',
     [digest(token),row.id,binding(key,row),Date.now()+age165*1000]);
-  return token;
+  return {token,replaced,expired};
+}
+export async function bindCommittedSession(db:DB,issued:Awaited<ReturnType<typeof issueSession>>){
+  const ref=digest(issued.token);
+  let attempted=false;
+  try{
+    // La fila vencida ya fue eliminada. Una caída al notificar su baja no
+    // debe bloquear el ingreso de otra cuenta ajena a esa sesión.
+    if(issued.expired)await notify('logout',issued.expired).catch(()=>undefined);
+    if(issued.replaced)await notify('logout',issued.replaced);
+    attempted=true;
+    await notify('login',ref);
+  }catch{
+    // Un corte puede ocurrir después de vincular. Invalidar la fila y avisar
+    // al conector antes de devolver el error, sin entregar ni reusar la cookie.
+    try{await remove(db,ref)}
+    finally{if(attempted)await notify('logout',ref)}
+    throw Error('SESSION');
+  }
 }
 export function classicAccount(req:NextRequest){
   if(!req.cookies.has('auth_user')&&!req.cookies.has('auth_token'))return undefined;
@@ -57,15 +99,21 @@ export async function activeAccount(db:DB,req:NextRequest,key:string,lock=false)
   if(prior===null||(!ref&&!prior))return null;
   await requireGuestLab(db);
   if(!ref){
-    if(!prior||req.cookies.has(cookie165))return null;
+    if(!prior||req.cookies.has(cookie165)||replicaMode())return null;
     const row=await accountRow(db,prior.id,lock);
     return row&&row.id===prior.id&&String(prior.cuil).replace(/\D/g,'')===row.doc?row:null;
   }
   const [sessions]=await db.execute<RowDataPacket[]>(
     'SELECT cliente_id,vinculo,vence FROM carrito_sesion_165 WHERE huella=?'+(lock?' FOR SHARE':''),[ref]);
   const s=sessions[0];
-  if(!s||Number(s.vence)<=Date.now()||!Buffer.isBuffer(s.vinculo)||s.vinculo.length!==32)return null;
-  const row=await accountRow(db,Number(s.cliente_id),lock);
-  return row&&row.id===Number(s.cliente_id)&&(!prior||prior.id===row.id)&&
-    timingSafeEqual(binding(key,row),s.vinculo)?row:null;
+  if(!s)return null;
+  if(Number(s.vence)>Date.now()&&Buffer.isBuffer(s.vinculo)&&s.vinculo.length===32){
+    const row=await accountRow(db,Number(s.cliente_id),lock);
+    if(row&&row.id===Number(s.cliente_id)&&(!prior||prior.id===row.id)&&
+      timingSafeEqual(binding(key,row),s.vinculo))return row;
+  }
+  // En una transacción sólo se deniega el acceso. El siguiente control fuera
+  // de ella revoca también la huella vencida o invalidada por cambio de cuenta.
+  if(!lock&&replicaMode())await closeSession(db,ref);
+  return null;
 }

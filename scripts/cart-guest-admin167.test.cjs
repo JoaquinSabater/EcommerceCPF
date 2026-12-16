@@ -17,7 +17,7 @@ function compile(name){
   return compileFunction(outputText,['exports','require','process'],{filename:path});
 }
 const images={};
-compile('lib/guestImages.ts')(images);
+compile('lib/guestImages.ts')(images,undefined,{env:{}});
 const sample=images.guestImages({item_id:37,cover:'productos/37/portada/foto'}).image;
 const cloud=new URL(sample).pathname.split('/')[1];
 const handler=compile('lib/photoHandler169.ts');

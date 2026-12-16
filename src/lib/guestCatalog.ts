@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {guestImages, replicaPhotos} from './guestImages';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 
 export type GuestProduct = {
@@ -21,23 +22,18 @@ export type GuestProduct = {
 
 const PAGE_SIZE = 100;
 const SKU = /^[A-Z0-9]{7,30}$/;
-const CLOUD = 'https://res.cloudinary.com/dpltz52z9/image/upload/f_jpg,q_auto,c_limit,w_480/';
 
 export function isGuestSku(value: unknown): value is string {
   return typeof value === 'string' && SKU.test(value);
 }
 
-// Solo imágenes del propio artículo. Nunca se acepta una URL del origen como destino.
+// La miniatura usa la misma cuenta y resuelve la misma portada que el editor.
 function productImage(row: RowDataPacket): string | null {
-  for (const value of [row.cover, row.photo]) {
-    if (typeof value !== 'string' || value.length > 150) continue;
-    const id = value.trim();
-    const match = /^productos\/([1-9]\d{0,9})\/(?:portada|galeria)\/([a-zA-Z0-9_-]{4,100})$/.exec(id);
-    if (!match || match[1] !== String(row.item_id)) continue;
-    if (/promo|oferta|precio|price|usd|liquidacion|rebaja|club|sub[_-]?dolar|menos[_-]?de[_-]?1|gratis|bonifica|descuento|(?:^|[_-])off(?:[_-]|$)/i.test(match[2])) continue;
-    return CLOUD + id + '.jpg';
-  }
-  return null;
+  if (replicaPhotos()) return guestImages(row).image;
+  // Preservar el contrato anterior del listado básico, que sólo acepta IDs simples.
+  const simple = (v: unknown) => typeof v === 'string' && v.length <= 150 &&
+    /^productos\/[1-9]\d{0,9}\/(?:portada|galeria)\/[a-zA-Z0-9_-]{4,100}$/.test(v.trim()) ? v.trim() : null;
+  return guestImages({item_id:row.item_id,cover:simple(row.cover),photo:simple(row.photo)}).image;
 }
 
 function label(value: unknown): string | null {
@@ -73,6 +69,7 @@ export function project(row: RowDataPacket, showPrices: boolean): GuestProduct |
 export const guestRows = `SELECT a.codigo_interno AS sku, i.nombre AS title, m.nombre AS brand,
             a.modelo AS model, s.nombre AS category, CASE WHEN i.de_a_10 = 1 THEN 10 ELSE 1 END AS step,
             i.id AS item_id, pic.foto_portada AS cover, pic.foto1_url AS photo,
+            ${replicaPhotos() ? 'pic.foto2_url AS photo2, pic.foto3_url AS photo3, pic.foto4_url AS photo4,' : ''}
             ROUND(a.precio_venta * 100) AS unit_cents
        FROM articulos a
        JOIN items i ON i.id = a.item_id

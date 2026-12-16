@@ -32,6 +32,7 @@ function load(file) {
   const exports = {};
   compileFunction(out.outputText, ['exports', 'require', 'process'], { filename: file })(exports, name => {
     if(name==='node:crypto')return require(name);
+    if(name==='./guestImages')return load('lib/guestImages.ts');
     if (name === '@/lib/guestCatalog') return lib;
     if (name === '@/data/mysql') {
       poolImports++;

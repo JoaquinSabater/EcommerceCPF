@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/data/mysql';
+import { replicaPhotos } from '@/lib/guestImages';
 import { requireAdmin, validateId } from '@/lib/auth';
 
 export async function PUT(request: NextRequest) {
@@ -96,6 +97,9 @@ export async function PUT(request: NextRequest) {
     //});
     //});
 
+    // El editor anterior envía toda la ficha aun cuando sólo cambió un texto.
+    // En réplica las fotos sólo pueden cambiar con versión desde Fotos o el ERP.
+    const protectPhotos = replicaPhotos();
     const [result]: any = await db.query(
       `UPDATE item_detalle 
        SET
@@ -105,11 +109,7 @@ export async function PUT(request: NextRequest) {
          proteccion = ?,
          compatibilidad = ?,
          pegamento = ?,
-         foto_portada = ?, 
-         foto1_url = ?,
-         foto2_url = ?,
-         foto3_url = ?,
-         foto4_url = ?,
+         ${protectPhotos ? '' : 'foto_portada = ?, foto1_url = ?, foto2_url = ?, foto3_url = ?, foto4_url = ?,'}
          destacar = ?,
          activo = ?,
          categoria_best_sellers = ?,
@@ -163,11 +163,7 @@ export async function PUT(request: NextRequest) {
         proteccion || null,
         compatibilidad || null,
         pegamento || null,
-        foto_portada || null,
-        foto1_url,
-        foto2_url || null,
-        foto3_url || null,
-        foto4_url || null,
+        ...(protectPhotos ? [] : [foto_portada || null, foto1_url, foto2_url || null, foto3_url || null, foto4_url || null]),
         destacar ? 1 : 0, 
         activo ? 1 : 0,
         categoria_best_sellers ? 1 : 0,
@@ -234,11 +230,7 @@ export async function PUT(request: NextRequest) {
       updatedFields: {
         destacar,
         activo, // ✅ Incluir en respuesta
-        foto_portada,
-        foto1_url,
-        foto2_url,
-        foto3_url,
-        foto4_url
+        ...(protectPhotos ? {} : {foto_portada, foto1_url, foto2_url, foto3_url, foto4_url})
       }
     });
 

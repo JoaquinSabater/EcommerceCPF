@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { v2 as cloudinary } from 'cloudinary';
 import { requireAdmin } from '@/lib/auth';
+import { replicaPhotos } from '@/lib/guestImages';
 import { getRateLimiter, RateLimitConfigs } from '@/lib/rate-limit';
 
 // Configurar Cloudinary
@@ -15,6 +16,9 @@ export async function POST(request: NextRequest) {
   const authResult = requireAdmin(request);
   if (authResult instanceof Response) return authResult;
 
+  if (replicaPhotos()) {
+    return NextResponse.json({ error: 'Usá el editor de Fotos para esta réplica.' }, { status: 409 });
+  }
   const { user } = authResult;
 
   // 🔥 CRÍTICO: Rate limiting para uploads (incluso para admins)

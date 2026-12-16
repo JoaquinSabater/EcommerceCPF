@@ -2,7 +2,7 @@ import type {NextRequest} from 'next/server';
 import {NextResponse} from 'next/server';
 import {randomBytes} from 'node:crypto';
 import bcrypt from 'bcryptjs';
-import {accountEnabled,accountRow,activeAccount,age165,classicAccount,cookie165,digest,issueSession,sessionRef} from '@/lib/guestSession';
+import {accountEnabled,accountRow,activeAccount,age165,bindCommittedSession,classicAccount,closeSession,cookie165,digest,issueSession,sessionRef} from '@/lib/guestSession';
 import {getRateLimiter,RateLimitConfigs} from '@/lib/rate-limit';
 import {transaction} from '@/lib/waDraft';
 import {requireGuestLab} from '@/lib/guestCatalog';
@@ -48,11 +48,14 @@ export async function POST(req:NextRequest){
     const {db}=await import('@/data/mysql');
     if(action==='logout'){
       const ref=sessionRef(req);
+      let status=200;
       if(ref){
-        await requireGuestLab(db);
-        await db.execute('DELETE FROM carrito_sesion_165 WHERE huella=?',[ref]);
+        try{
+          await requireGuestLab(db);
+          await closeSession(db,ref);
+        }catch{status=503}
       }
-      const res=reply(200,false,'');
+      const res=reply(status,false,'');
       for(const name of ['auth_token','auth_user'])if(req.cookies.has(name))
         res.cookies.set(name,'',{secure:true,sameSite:'strict',path:'/',maxAge:0});
       return res;
@@ -83,11 +86,13 @@ export async function POST(req:NextRequest){
     const ok=await bcrypt.compare(password,row?.hash??fallback);
     const prior=classicAccount(req);
     if(!ok||!row||prior===null||req.cookies.has('prospecto_token')||(prior&&prior.id!==row.id))return reply(401);
-    const token=await transaction(db,async cx=>{
+    const issued=await transaction(db,async cx=>{
       const current=await accountRow(cx,document,true);
       if(!current||current.id!==row.id||current.account!==row.account||current.hash!==row.hash)return null;
       return issueSession(cx,req,key,current);
     });
-    return token?reply(200,true,token):reply(401);
+    if(!issued)return reply(401);
+    if(replica)await bindCommittedSession(db,issued);
+    return reply(200,true,issued.token);
   }catch{return reply(503)}
 }

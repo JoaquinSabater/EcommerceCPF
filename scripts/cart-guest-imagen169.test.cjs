@@ -90,6 +90,8 @@ function lab(opt={}){
   modules['./guestImages']=modules['@/lib/guestImages']=images;
   const sample=images.guestImages({item_id:37,cover:'productos/37/portada/foto'}).image;
   env.CLOUDINARY_CLOUD_NAME=new URL(sample).pathname.split('/')[1];
+  if(opt.mismatch)Object.assign(env,{GUEST_REPLICA_V1610:'1',NEXT_PUBLIC_GUEST_REPLICA_V1610:'1',
+    CLOUDINARY_CLOUD_NAME:'fotos-lab',NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME:'otro-lab'});
   modules['@/lib/adminPhotos167']=load('lib/adminPhotos167');
   modules['@/lib/photoHandler169']=load('lib/photoHandler169');
   const route=load('app/api/fotos/imagen/route');
@@ -102,8 +104,8 @@ function lab(opt={}){
     }};
 }
 
-test('Fotos de operador · sin sesión, sin permiso o función apagada no se lee ni se escribe',async()=>{
-  for(const [opt,expected] of [[{off:true},404],[{denied:401},401],[{denied:403},403]]){
+test('Fotos de operador · sesión, permiso, opciones y almacenamiento se verifican antes de leer o escribir',async()=>{
+  for(const [opt,expected] of [[{off:true},404],[{denied:401},401],[{denied:403},403],[{mismatch:true},503]]){
     const b=lab(opt);
     assert.equal((await b.get()).status,expected);
     assert.equal((await b.save()).status,expected);

@@ -5,6 +5,8 @@ import { XMarkIcon, PhotoIcon, TrashIcon, StarIcon, EyeIcon, EyeSlashIcon } from
 import { CldImage, CldUploadWidget } from 'next-cloudinary';
 import { showError, showSuccess } from '@/lib/swal';
 
+const sharedPhotos = process.env.NEXT_PUBLIC_GUEST_REPLICA_V1610 === '1';
+
 interface DetalleProducto {
   item_id: number;
   item_nombre: string;
@@ -314,7 +316,7 @@ export default function EditProductModal({ producto, isOpen, onClose, onSave }: 
     setLoading(true);
     
     try {
-      const updatedProduct: DetalleProducto = {
+      const updatedProduct: DetalleProducto = sharedPhotos ? formData : {
         ...formData,
         foto_portada: fotoPortada.toDelete ? '' : (fotoPortada.publicId || ''),
         foto1_url: images[0].toDelete ? '' : (images[0].publicId || ''),
@@ -1322,6 +1324,9 @@ export default function EditProductModal({ producto, isOpen, onClose, onSave }: 
             </div>
           </div>
 
+          {sharedPhotos ? (
+            <p className="text-sm text-gray-600">Editá la portada y la galería desde Fotos en Gestión de Ítems.</p>
+          ) : <>
           {/* Foto de portada */}
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-4">
@@ -1350,6 +1355,8 @@ export default function EditProductModal({ producto, isOpen, onClose, onSave }: 
               ))}
             </div>
           </div>
+
+          </>}
 
           <div className="flex justify-end gap-4 pt-4 border-t">
             <button

@@ -15,7 +15,7 @@ function captureFields(value){
   return {prospectId,commerce,origin,originRef};
 }
 function command(action,{series,subject,revision,accountId=null,generation,capture}){
-  assert(['register','issue','code','status','bind','renew','revoke'].includes(action),'ACTION');
+  assert(['register','issue','code','accountCode','status','bind','renew','revoke'].includes(action),'ACTION');
   assert(text(series,/^[a-f0-9]{32}$/) && text(subject,/^[a-f0-9]{32}$/) && positive(revision),'IDENTITY');
   const cmd={action,series,subject,revision};
   if(action==='register'||(action==='issue'&&capture!==undefined)){

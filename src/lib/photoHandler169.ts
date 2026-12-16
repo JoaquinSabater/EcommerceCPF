@@ -3,7 +3,7 @@ import {randomBytes} from 'node:crypto';
 import {v2 as cloudinary,type UploadApiResponse} from 'cloudinary';
 import {db} from '@/data/mysql';
 import {getRateLimiter,RateLimitConfigs} from '@/lib/rate-limit';
-import {guestImages} from '@/lib/guestImages';
+import {guestImages,guestImageRoot} from '@/lib/guestImages';
 import {readPhotos,savePhoto,type PhotoOperator} from '@/lib/adminPhotos167';
 
 // Las rutas definen su propia autorización. Un permiso de fotos nunca crea
@@ -30,6 +30,7 @@ async function access(req:NextRequest,authorize:Authorize){
   if(!id||!/^[1-9][0-9]{0,9}$/.test(id)||url.searchParams.size!==1)return missing();
   if(req.headers.has('sec-fetch-site')&&req.headers.get('sec-fetch-site')!=='same-origin')
     return error(403,'Abrí el editor de fotos desde la tienda.');
+  if(!guestImageRoot())return error(503,'Falta verificar el almacenamiento de fotos de la réplica.');
   return {...who,id:Number(id)};
 }
 function failure(e:unknown){

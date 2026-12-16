@@ -41,17 +41,44 @@ export async function exchange168(input:Request168):Promise<unknown>{
 // sin shell, sin heredar secretos de la aplicación y sin reintentar escrituras.
 // El adaptador resuelve la huella contra su propia sesión ERP revocable.
 export type Exchange1610={
-  route:'cuenta'|'revisar'|'confirmar'|'seleccion';
+  route:'cuenta'|'revisar'|'confirmar'|'seleccion'|'estado';
   body:Record<string,unknown>; session:string; customerId:number;
 };
 export async function exchange1610(request:Exchange1610):Promise<unknown>{
+  return runPrivate(process.env.GUEST_ERP_1610_BRIDGE,request,32768);
+}
+
+// Separar eventos de sesión/CRM del canal comercial. Ninguna ruta se recibe del cliente.
+export type Event1611=
+  | {action:'login'|'logout';session:string}
+  | {action:'link';session:string;ref:string}
+  | {action:'emitirCodigo';ref:string}
+  | {action:'verify';session:string;ref:string;code:string}
+  | {action:'useAccount';session:string;ref:string;version:number};
+
+export async function event1611(event:Event1611):Promise<unknown>{
+  const hex=(x:string)=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  const names={login:2,logout:2,link:3,emitirCodigo:2,verify:4,useAccount:4} as const;
+  if(!Object.hasOwn(names,event.action)||Object.keys(event).length!==names[event.action]||
+     (event.action!=='emitirCodigo'&&!hex(event.session))||
+     (event.action!=='login'&&event.action!=='logout'&&(!('ref' in event)||!hex(event.ref)))||
+     (event.action==='verify'&&(typeof event.code!=='string'||!/^\d{8}$/.test(event.code)))||
+     (event.action==='useAccount'&&(!Number.isSafeInteger(event.version)||event.version<1)))throw Error('EVENT');
+  const response=await runPrivate(process.env.GUEST_ERP_1611_EVENTS,event,1024);
+  if(['login','logout','link'].includes(event.action)){
+    if(!response||typeof response!=='object'||Object.keys(response).length!==1||
+       !('ok' in response)||response.ok!==true)throw Error('EVENT');
+  }
+  return response;
+}
+
+async function runPrivate(bridge:string|undefined,request:Exchange1610|Event1611,limit:number):Promise<unknown>{
   const {execFile}=await import('node:child_process');
-  const bridge=process.env.GUEST_ERP_1610_BRIDGE;
   const binary=bridge?.endsWith('.php')?process.env.GUEST_ERP_1610_PHP:process.execPath;
   if(!bridge?.startsWith('/')||!binary?.startsWith('/')||!/^\/.+\.(cjs|php)$/.test(bridge)||
      process.env.GUEST_REPLICA_V1610!=='1'||process.env.NEXT_PUBLIC_GUEST_REPLICA_V1610!=='1')throw Error('LAB');
   const input=JSON.stringify(request);
-  if(Buffer.byteLength(input)>32768)throw Error('SIZE');
+  if(Buffer.byteLength(input)>limit)throw Error('SIZE');
   return new Promise((resolve,reject)=>{
     const fail=()=>reject(Error('BRIDGE'));
     const child=execFile(binary,[bridge],{

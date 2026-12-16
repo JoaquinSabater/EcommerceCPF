@@ -11,6 +11,7 @@ function read(name,deps={}){
   require('node:vm').compileFunction(compiled.outputText,['exports','require','process'])(
     out,k=>{
       if(k in deps)return deps[k];
+      if(k==='./guestImages')return read('guestImages');
       if(['node:crypto','node:fs','node:path'].includes(k))return require(k);
       throw Error('Dependencia inesperada '+k);
     },{env:{}}

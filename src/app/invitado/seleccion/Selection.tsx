@@ -53,6 +53,7 @@ export default function Selection(){
   const [busy,setBusy]=useState(false);
   const [view,setView]=useState<'loading'|'login'|'draft'|'closed'|'failed'>('loading');
   const [draft,setDraft]=useState<Draft|null>(null);
+  const [claimVersion,setClaimVersion]=useState<number>();
   // Hasta que el ERP admita edición sincronizada, respetar la selección
   // verificada y pedir otra por WhatsApp si hay que modificarla.
   const fixedSelection=replica&&!!draft?.account;
@@ -67,25 +68,25 @@ export default function Selection(){
   const [lookup,find]=useState('');
   const existing=useGuestAccount(process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165==='1',(signed,resume)=>{
     if(!signed){clear();setAlert('');setNotice('');setView('loading');void send('open');return}
-    if(replica&&view==='login'){setView('loading');void send('open');return}
+    if(replica&&(view==='login'||resume)){showCheckout(false);clear();setView('loading');void send('open');return}
     if(!replica&&signed&&resume&&draft){
       showCheckout(false);
       void send('useAccount',{version:draft.version});
     }
   });
-  const canResume=!replica&&existing.enabled&&draft?.digital&&!draft.account&&!draft.signup;
+  const canResume=existing.enabled&&draft?.digital&&!draft.account&&!draft.signup;
   const resume=(cuit:string)=>{
-    if(existing.active){showCheckout(false);void send('useAccount',{version:draft?.version})}
+    if(existing.active){showCheckout(false);void (replica?send('open'):send('useAccount',{version:draft?.version}))}
     else existing.enter(cuit);
   };
 
   function clear(){
     find('');
-    setRows([]);setDraft(null);setDirty(false);setDifferences([]);setReview(null);setOrder(null);setBlocked(null);
+    setClaimVersion(undefined);setRows([]);setDraft(null);setDirty(false);setDifferences([]);setReview(null);setOrder(null);setBlocked(null);
   }
   function showDraft(data:Draft){
     find('');
-    setView('draft');setDraft(data);setRows(editable(data));setDirty(false);
+    setClaimVersion(undefined);setView('draft');setDraft(data);setRows(editable(data));setDirty(false);
     setReview(null);setDifferences([]);setBlocked(null);
     if(replica&&data.account&&(data.recoveryRequired||blocked==='uncertain')){
       setBlocked('uncertain');setAlert(pendingMessage);
@@ -112,11 +113,24 @@ export default function Selection(){
         return;
       }
       if(res.status===404||data.code==='GONE'){clear();setView('closed');return}
+      if(action==='recover'&&res.ok&&data?.state==='empty'&&data.canConfirm===false&&Object.keys(data).length===2){
+        setReview(null);setBlocked(null);
+        setNotice('No hay un pedido registrado. Volvé a revisar la selección antes de confirmar.');
+        return;
+      }
       if(action==='recover'&&(!res.ok||!hasReceipt(data))){
         setReview(null);setBlocked('uncertain');setAlert(data?.code==='USED'?usedMessage:pendingMessage);return;
       }
       if(!res.ok){
         setReview(null);
+        if(replica&&(action==='useAccount'||action==='verify')&&data.code==='REVIEW'){
+          clear();setView('failed');
+          setAlert('Tenemos que revisar la vinculación con tu comercio. Conservá el enlace y consultanos por WhatsApp.');
+          return;
+        }
+        if(replica&&action==='useAccount'&&(res.status>=500||data.code==='STALE')){
+          clear();setView('failed');setAlert('Recargá el enlace para retomar la vinculación de tu cuenta.');return;
+        }
         if(viaErp&&(needsStatus(res.status,data.code,action==='confirm')||blocked==='uncertain')){
           setBlocked('uncertain');setAlert(data.code==='USED'?usedMessage:pendingMessage);
           if(!draft)setView('failed');
@@ -144,6 +158,10 @@ export default function Selection(){
         setAlert(tips[data.code]??(res.status===429?tips.LIMIT:'No pudimos completar la operación. Volvé a intentarlo.'));
         return;
       }
+      if(replica&&(action==='verify'||action==='open')&&data.verified===true&&
+          Number.isSafeInteger(data.version)&&data.version>0&&Object.keys(data).length===2){
+        clear();setClaimVersion(data.version);setView('login');return;
+      }
       if(Number.isSafeInteger(data.orderId)&&data.orderId>0){
         clear();setPending(data.pending===true);setStage({stage:data.stage,totalLines:data.totalLines,convertedLines:data.convertedLines});setOrder(data.orderId);return;
       }
@@ -166,6 +184,8 @@ export default function Selection(){
         if(!draft)setView('failed');
       }else if(action==='confirm'){
         setBlocked('uncertain');setAlert('Perdimos la conexión al confirmar. Comprobá el pedido antes de volver a editar.');
+      }else if(replica&&action==='useAccount'){
+        clear();setView('failed');setAlert('Recargá el enlace para retomar la vinculación de tu cuenta.');
       }else if(action==='save'||action==='signup'||action==='useAccount'){
         setBlocked('stale');setAlert('No pudimos comprobar si se guardaron los cambios. Recargá la selección antes de continuar.');
       }else{
@@ -309,16 +329,25 @@ export default function Selection(){
         <h1>Tu selección de WhatsApp</h1>
         <p>Para ver los artículos y los precios, verificá tu identidad.</p>
         <div className={styles.accessGrid}>
-          <form className={styles.access} onSubmit={e=>{
+          {replica&&claimVersion&&existing.active?<div className={styles.access}>
+            <h2>Continuá con tu cuenta</h2>
+            <p>Vamos a comprobar que la selección corresponda a tu comercio.</p>
+            <button disabled={busy||!existing.ready} className={styles.primary}
+              onClick={()=>send('useAccount',{version:claimVersion})}>Usar mi cuenta</button>
+            <button disabled={busy} className={styles.secondary}
+              onClick={()=>{setClaimVersion(undefined);setAlert('')}}>Verificar otro código</button>
+          </div>:<form className={styles.access} onSubmit={e=>{
             e.preventDefault();const code=String(new FormData(e.currentTarget).get('code'));
             e.currentTarget.reset();void send('verify',{code});
           }}>
-            <h2>Usá el código del chat</h2>
+            <h2>{replica&&existing.active?'Código de vinculación':'Usá el código del chat'}</h2>
+            {replica&&<p>{existing.active?'Pedí por WhatsApp el código para vincular tu cuenta. El código de invitado no sirve para este paso.':
+              'Si ya sos cliente, ingresá primero a tu cuenta. Si sos invitado, usá el código del chat.'}</p>}
             <label>Código de WhatsApp<input name="code" placeholder="8 dígitos" type="text" inputMode="numeric"
               autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} required/></label>
-            <button disabled={busy} className={styles.primary}>Verificar código</button>
-          </form>
-          {access}
+            <button disabled={busy||(replica&&!existing.ready)} className={styles.primary}>Verificar código</button>
+          </form>}
+          {(!replica||!existing.active)&&access}
         </div>
       </section>:draft&&<>
         <div className={styles.title}>
@@ -350,7 +379,7 @@ export default function Selection(){
               <button className={styles.primary} disabled={busy} onClick={()=>send('review',{version})}>Revisar pedido<ArrowRight size={18}/></button>
               <p>{fixedSelection?'Para modificar la selección, pedinos un nuevo enlace por WhatsApp.':
                 differences.length?'Resolvé los cambios indicados para actualizar el importe.':'Al revisar, verificamos precios y disponibilidad. El envío se calcula aparte.'}</p>
-            </>:replica&&existing.active?<p>Este enlace corresponde a un invitado. Pedinos por WhatsApp un enlace asociado a tu cuenta.</p>:<>
+            </>:replica&&existing.active&&!canResume?<p>Este enlace corresponde a un invitado. Pedinos por WhatsApp un enlace asociado a tu cuenta.</p>:<>
               {canResume&&<ExistingCustomer disabled={busy||!existing.ready} click={()=>resume('')}/>}
               {!(canResume&&existing.active)&&draft.digital&&process.env.NEXT_PUBLIC_GUEST_PENDING_V158==='1'&&
                 <button className={styles.primary} disabled={busy} onClick={()=>showCheckout(true)}>Comprar como invitado</button>}
@@ -362,7 +391,7 @@ export default function Selection(){
                   :'Para confirmar necesitás una cuenta habilitada. Pedir el alta conserva tu selección.'}</p>
                 <button className={styles.primary} disabled={busy} onClick={()=>send('signup',{version})}>Solicitar alta</button>
               </>}
-              {replica?<p>Si ya sos cliente, pedinos por WhatsApp un enlace asociado a tu cuenta.</p>:!canResume&&access}
+              {!replica&&!canResume&&access}
             </>}
           </aside>
           <section className={styles.list} aria-label="Artículos de la selección">

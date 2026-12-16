@@ -1,4 +1,4 @@
-// Cuentas existentes. En la réplica 1.6.10 la recuperación se pide explícitamente
+// Cuentas existentes. En la réplica 1.6.11 la recuperación se pide explícitamente
 // con la referencia original. Abrir la selección no debe renovar la cotización.
 export const erpEnabled=()=>process.env.NEXT_PUBLIC_GUEST_ERP_V168==='1';
 export const replicaEnabled=()=>erpEnabled()&&process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165==='1'&&
@@ -9,7 +9,7 @@ export const unavailableMessage='Por ahora no podemos verificar el pedido. Conse
 export const stockMessage='Cambió la disponibilidad. Revisá las cantidades antes de confirmar.';
 
 // Una nueva cotización o un reingreso a la cuenta no acreditan que se haya
-// descartado el primer intento. Sólo el acuse permite cerrar la recuperación.
+// descartado el primer intento. Se requiere acuse o estado vacío conciliado.
 export function hasReceipt(data:{orderId?:unknown;recovered?:unknown}){
   return data?.recovered===true&&Number.isSafeInteger(data.orderId)&&Number(data.orderId)>0;
 }
@@ -17,7 +17,7 @@ export function hasReceipt(data:{orderId?:unknown;recovered?:unknown}){
 // Sólo un rechazo explícito permite editar después de intentar confirmar.
 // Un fallo de transporte, un error desconocido o un acuse previo exigen consultar.
 export function needsStatus(status:number,code:unknown,confirming:boolean){
-  if(code==='ERP_PENDING'||code==='USED')return true;
+  if(code==='ERP_PENDING'||code==='USED'||code==='REVIEW')return true;
   if(!confirming)return false;
   return !(status>=400&&status<500&&typeof code==='string'&&
     ['STOCK','DIFFERENCES','CHANGED','MINIMUM','EXPIRED','CHECK','ACCOUNT','INVALID','STALE'].includes(code));

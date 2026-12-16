@@ -1,5 +1,5 @@
 'use strict';
-// 1.6.10 · Tienda compilada, Chrome, sesión HTTPS y MySQL temporales. ERP y WhatsApp simulados.
+// 1.6.11 · Tienda compilada, Chrome, sesión HTTPS y MySQL temporales. ERP y WhatsApp simulados.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),https=require('node:https');
 const {randomBytes}=require('node:crypto');
 const bcrypt=require('bcryptjs');
@@ -36,6 +36,7 @@ exports.install=async({pool,tmp})=>{
   const bridge=path.join(tmp,'flujo-doble.cjs');
   fs.copyFileSync(path.join(__dirname,'flujo-doble.cjs'),bridge,fs.constants.COPYFILE_EXCL);
   process.env.GUEST_ERP_1610_BRIDGE=bridge;
+  process.env.GUEST_ERP_1611_EVENTS=bridge;
 };
 
 async function link(origin,customerId){
@@ -128,28 +129,18 @@ exports.run=async({pool,tmp,origin})=>{
         const p=await context.newPage();
         p.setDefaultTimeout(15000);
         p.on('pageerror',e=>violations.push(e.name));
-        // La cabecera pide status al cerrar el formulario. Reproducir el alta del
-        // vínculo en el doble antes de dejar pasar ese primer status autenticado.
+        // La sesión llega únicamente por el evento real de la tienda.
         const scenarioPath=path.join(tmp,'escenario.json');
-        let bound=false;
-        await p.route(origin+'/api/invitado/cuenta',async route=>{
-          if(!bound&&route.request().postDataJSON().action==='status'){
-            const active=await sql('SELECT LOWER(HEX(huella)) session FROM carrito_sesion_165 WHERE cliente_id=? AND vence>?',[customerId,Date.now()]);
-            if(active.length===1){
-              fs.writeFileSync(scenarioPath,JSON.stringify({customerId,code,session:active[0].session}),{mode:0o600});
-              bound=true;
-            }
-          }
-          return route.fallback();
-        });
+        fs.writeFileSync(scenarioPath,JSON.stringify({customerId,code}),{mode:0o600});
         await signIn(p,origin,{cuit:customer.cuit,password});
         stage=code+' · selección';
         const url=wa?await link(origin,customerId):null;
         const ref=wa?url.hash.slice(1):await quick(p);
         const sessions=await sql('SELECT LOWER(HEX(huella)) session FROM carrito_sesion_165 WHERE cliente_id=? AND vence>?',[customerId,Date.now()]);
         assert.equal(sessions.length,1);
-        const scenario={code,wa,ref,items,lines,customerId,orderId:++orderId,session:sessions[0].session,lose};
-        bound=true;
+        const scenario={code,wa,ref,items,lines,customerId,orderId:++orderId,lose};
+        assert.equal(JSON.parse(read(path.join(tmp,code+'.vinculo'))).hash,
+          require('node:crypto').createHash('sha256').update(sessions[0].session).digest('hex'));
         fs.writeFileSync(scenarioPath,JSON.stringify(scenario),{mode:0o600});
         const log=path.join(tmp,code+'.log'),receipt=path.join(tmp,code+'.acuse');
         const steps=()=>fs.existsSync(log)?read(log).trim().split('\n'):[];
@@ -161,7 +152,9 @@ exports.run=async({pool,tmp,origin})=>{
         if(wa)await p.getByText('20 códigos · 83 unidades',{exact:true}).waitFor();
         else await p.locator('[data-browse-total]').waitFor();
         assert(steps().includes('cuenta'));
-        assert(steps().every(s=>s==='cuenta'),'Abrir una selección no debe cotizar ni enviar');
+        assert.equal(steps()[0],'login');
+        if(wa)assert(steps().includes('link')&&steps().includes('estado'));
+        assert(steps().every(s=>['login','cuenta','link','estado'].includes(s)),'Abrir una selección no debe cotizar ni enviar');
         stage=code+' · revisión';
         const [review]=await Promise.all([post(p,origin,wa?'seleccion':'revisar',wa?'review':undefined),
           button(p,wa?'Revisar pedido':'Revisar para confirmar').click()]);
@@ -182,6 +175,7 @@ exports.run=async({pool,tmp,origin})=>{
         const result=await confirm.json();
         assert.equal(fs.existsSync(receipt),true,'No hay acuse en el doble · '+(result.code||confirm.status()));
         assert.deepEqual(JSON.parse(read(receipt)),{orderId});
+        const commercial=()=>steps().filter(s=>['revisar','review','confirmar','confirm'].includes(s));
         if(lose){
           stage=code+' · recuperación';
           assert.equal(result.code,'ERP_PENDING');
@@ -190,31 +184,38 @@ exports.run=async({pool,tmp,origin})=>{
           assert.equal(await button(p,'Confirmar pedido').count(),0);
           await p.reload();
           await button(p,'Mi cuenta · Sesión iniciada').waitFor();
-          await retry.waitFor();
           assert.equal(await button(p,'Confirmar pedido').count(),0);
-          assert.equal(steps().filter(s=>s!=='cuenta').length,2,'La recarga no debe repetir la revisión ni el envío');
-          const [res]=await Promise.all([post(p,origin,wa?'seleccion':'revisar','recover'),retry.click()]);
-          const recovered=await res.json();
-          assert.equal(res.status(),200,'No se pudo recuperar · '+(recovered.code||res.status()));
-          assert.equal(recovered.orderId,orderId);
-          assert.equal(recovered.recovered,true);
+          assert.equal(commercial().length,2,'La recarga no debe repetir la revisión ni el envío');
+          if(!wa){
+            await retry.waitFor();
+            const [res]=await Promise.all([post(p,origin,'revisar','recover'),retry.click()]);
+            const recovered=await res.json();
+            assert.equal(res.status(),200,'No se pudo recuperar · '+(recovered.code||res.status()));
+            assert.equal(recovered.orderId,orderId);
+            assert.equal(recovered.recovered,true);
+          }
         }else{
           assert.equal(confirm.status(),200);
           assert.equal(result.orderId,orderId);
           assert.equal(result.repeated,false);
         }
         await p.getByText('Pedido recibido · Nº '+orderId,{exact:true}).waitFor();
-        const requests=steps().filter(s=>s!=='cuenta');
+        const requests=commercial();
+        if(lose)assert(steps().lastIndexOf('estado')>steps().indexOf(wa?'confirm':'confirmar'));
         const reviewAction=wa?'review':'revisar';
-        assert.deepEqual(requests,[reviewAction,wa?'confirm':'confirmar',...(lose?[reviewAction]:[])]);
+        assert.deepEqual(requests,[reviewAction,wa?'confirm':'confirmar']);
         assert.deepEqual(await snapshot(),before,'La tienda no debe duplicar efectos del ERP');
         assert.deepEqual(await sql('SELECT vendedor_id FROM clientes WHERE id=?',[customerId]),[{vendedor_id:customer.seller}]);
         assert.deepEqual(violations,[]);
         if(!wa)assert.equal(await cart(p),null);
+        const signedOut=await p.evaluate(async()=> (await fetch('/api/invitado/cuenta',{method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'logout'})})).status);
+        assert.equal(signedOut,200);
+        assert.equal(steps().at(-1),'logout');
+        assert.equal((await sql('SELECT COUNT(*) n FROM carrito_sesion_165 WHERE cliente_id=?',[customerId]))[0].n,0);
         await context.close();
-        await sql('DELETE FROM carrito_sesion_165 WHERE cliente_id=?',[customerId]);
         cases.push(orderId);
-        console.log('PASS · 1.6.10 · '+code+' · 20 SKU, 83 u, USD 205 · un envío al doble y '+(lose?'acuse recuperado tras corte':'acuse directo')+'.');
+        console.log('PASS · 1.6.11 · '+code+' · 20 SKU, 83 u, USD 205 · un envío al doble y '+(lose?'acuse recuperado tras corte':'acuse directo')+'.');
       }
     }
     assert.equal(new Set(cases).size,4);

@@ -77,6 +77,9 @@ module.exports=async(pool,load)=>{
     await pool.query(ddl);
   }
   await pool.query('ALTER TABLE item_detalle ADD foto2_url VARCHAR(255), ADD foto3_url VARCHAR(255), ADD foto4_url VARCHAR(255)');
+  // El proveedor se simula en memoria. La galería y ambos editores usan la cuenta de ensayo.
+  Object.assign(process.env,{GUEST_REPLICA_V1610:'1',NEXT_PUBLIC_GUEST_REPLICA_V1610:'1',
+    CLOUDINARY_CLOUD_NAME:'fotos-lab',NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME:'fotos-lab'});
   const {photoStatus,photoSignIn,photoAccess,lockPhotoSession,photoItems}=load('@/lib/photoStaff169');
   const {readPhotos,savePhoto}=load('@/lib/adminPhotos167');
   const ask=(body,session,headers)=>photoSignIn(request('sesion',body,session,headers));
@@ -167,11 +170,51 @@ module.exports=async(pool,load)=>{
     assert.deepEqual(await events(),history);
     assert.deepEqual(await sql('SELECT * FROM articulos ORDER BY codigo_interno'),before);
     console.log('PASS · Administración y Fotos ven la misma ficha. Conflicto 409 en ambas direcciones, relectura y una sola auditoría por cambio del operador.');
+    // Una escritura ajena al carrito simula el editor del ERP sobre la misma fila.
+    // Las lecturas del catálogo conservan su caché entre cambios de la galería.
+    await pool.query('CREATE TABLE item_fichas (item_id INT PRIMARY KEY, actual JSON)');
+    const {readSheets}=load('@/lib/guestSheets'),{guestImages}=load('@/lib/guestImages');
+    const catalog=async()=>(await readSheets(pool,[2],guestImages)).entries.get(2);
+    const initial=await catalog();
+    const erpGallery=[1,2,3,4].map(n=>'productos/2/galeria/ensayo_'+n);
+    const expected={...await details(),foto_portada:'foto4_url',foto1_url:erpGallery[0],
+      foto2_url:erpGallery[1],foto3_url:erpGallery[2],foto4_url:erpGallery[3]};
+    pauseFor(()=>sql('UPDATE item_detalle SET foto_portada=?,foto1_url=?,foto2_url=?,foto3_url=?,foto4_url=? WHERE item_id=2',
+      [expected.foto_portada,...erpGallery]));
+    assert.equal((await staff.write(shared.version,'photo4')).status,409);
+    assert.deepEqual(await events(),history);
+    assert.deepEqual(await details(),expected);
+    const fromErp=await staff.read(),updated=await catalog();
+    assert.notEqual(fromErp.version,shared.version);
+    assert.notEqual(updated.stamp,initial.stamp);
+    assert.equal(fromErp.photos.cover,fromErp.photos.photo4);
+    assert.deepEqual(updated.images,[fromErp.photos.cover,fromErp.photos.photo,fromErp.photos.photo2,fromErp.photos.photo3]);
+    const replay=await Promise.all([staff.write(fromErp.version,'photo4'),staff.write(fromErp.version,'photo4')]);
+    assert.deepEqual(replay.map(r=>r.status).sort(),[200,409]);
+    const fresh=await replay.find(r=>r.ok).json(),after=await catalog();
+    assert.deepEqual(await admin.read(),fresh);
+    assert.equal(fresh.photos.cover,fresh.photos.photo4);
+    assert.notEqual(fresh.photos.cover,fromErp.photos.cover);
+    assert.equal(after.images[0],fresh.photos.cover);
+    assert.equal(new URL(after.images[0]).pathname.split('/')[1],'fotos-lab');
+    const {guestRows,project}=load('@/lib/guestCatalog');
+    const rows=await sql(guestRows+' AND i.id=?',['',2]);
+    assert(rows.length>0);
+    for(const row of rows)assert.equal(project(row,false).image,after.image);
+    assert.equal(after.images.length,4);
+    assert.equal(after.commercial,initial.commercial);
+    const changedRow=await details();
+    assert.notEqual(changedRow.foto4_url,expected.foto4_url);
+    assert.deepEqual(changedRow,{...expected,foto4_url:changedRow.foto4_url});
+    assert.deepEqual(await sql('SELECT * FROM articulos ORDER BY codigo_interno'),before);
+    history.push({operador_id:current.actor,item_id:2,posicion:'photo4'});
+    assert.deepEqual(await events(),history);
+    console.log('PASS · Edición ERP simulada de cinco posiciones. Portada referenciada actualizada en catálogo. Dos reintentos concurrentes dan un guardado y un único evento.');
     const next=await credentials(await ask(signIn));
     assert.equal(await check(first),false);
-    await assert.rejects(savePhoto(pool,2,shared.version,'photo4','productos/2/galeria/img_'+'b'.repeat(32),identity),{code:'FORBIDDEN'});
+    await assert.rejects(savePhoto(pool,2,fresh.version,'photo4','productos/2/galeria/img_'+'b'.repeat(32),identity),{code:'FORBIDDEN'});
     assert.deepEqual(await events(),history);
-    assert.deepEqual(await readPhotos(pool,2),shared);
+    assert.deepEqual(await readPhotos(pool,2),fresh);
     assert.equal((await ask({action:'logout'},next)).status,200);
     assert.equal(await check(next),false);
     for(let n=0;n<5;n++)assert.equal((await ask({...signIn,password:randomBytes(12).toString('hex')})).status,403);

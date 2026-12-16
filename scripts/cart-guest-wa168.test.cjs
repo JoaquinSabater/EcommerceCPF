@@ -54,7 +54,8 @@ function lab(){
     './auth':{verifyAuth:()=>({authenticated:false}),isAdmin:()=>false},
     './armMode':{armSeller:()=>901,accountReceipts:()=>true,conflictingLedger:async()=>false},
     './guestCatalog':{requireGuestLab:async()=>{},isGuestSku:sku=>/^PROTEC\d+$/.test(sku),activeList:unavailable},
-    './guestSession':{accountEnabled:()=>true,cookie165:'sesion',activeAccount:async()=>api.account?
+    './guestSession':{accountEnabled:()=>true,cookie165:'sesion',sessionRef:req=>req.cookies.has('sesion')?Buffer.alloc(32,1):null,
+      activeAccount:async()=>api.account?
       {id:api.account,account:api.auth,doc:syntheticDocument}:null,accountRow:async()=>api.account?{id:api.account}:null},
     './guestOrder':{reviewGuest:unavailable,confirmGuest:unavailable},
     './guestDifferences':{guestDifferences:unavailable,guestAdditional:unavailable},
@@ -94,7 +95,14 @@ function lab(){
         return {orderId:1610,recovered:input.action==='recover'};
       }
     },
-    './erpTransport168':{exchange168:async(input)=>{
+    './erpTransport168':{event1611:async input=>{
+      assert.equal(api.inTx,0);
+      assert.equal(input.session,Buffer.alloc(32,1).toString('hex'));
+      assert.equal(input.ref,api.ref);
+      if(input.action==='link')return {ok:true};
+      if(input.action==='verify')return {code:'INVALID'};
+      throw Error('Evento inesperado');
+    },exchange168:async(input)=>{
       assert.equal(api.inTx,0,'El conector no debe retener una transacción local');
       assert.equal(input.customerId,customerId);assert.equal(input.channel,'whatsapp');
       assert(!input.items||input.items.every(x=>Object.keys(x).join(',')==='sku,cantidad'));
@@ -118,7 +126,7 @@ function lab(){
   };
   function load(name){
     if(modules[name])return modules[name];
-    assert(['./waSelection','./waDraft','./erp168'].includes(name),name);
+    assert(['./waSelection','./waDraft','./waReplica1611','./erp168'].includes(name),name);
     const file=require.resolve('../src/lib/'+name+'.ts');
     if(!compiled.has(file)){
       const js=ts.transpileModule(readFileSync(file,'utf8'),{
@@ -156,6 +164,8 @@ function lab(){
     api.draft={serie:series,titular:subject,enlace:wa.sha(api.ref),state:{arm:{prospectId},accountId:null,
       revision:1,version:1,items:finalItems,intent:random(),issued:random(),generation:1,
       signup:false,edited:false,expires:Date.now()+600000,until:Date.now()+900000}};
+    api.ref=wa.reference(wa.mac(env.JWT_SECRET,'wa/v155',origin),api.draft);
+    api.draft.enlace=wa.sha(api.ref);
   };
   return api;
 }
@@ -374,8 +384,11 @@ test('Réplica WA · el código local no habilita cuentas ni sustituye la sesió
   await t.shop('review',{version:1},404);
   t.account=customerId;t.prospect();
   const {code}=await t.arm('code');
+  await t.shop('verify',{code},401); // El ERP rechaza el código de invitado.
+  t.cookie='';
   await t.shop('verify',{code});
-  await t.shop('useAccount',{version:1},409);
+  t.cookie='sesion=prueba; '+t.cookie;
+  await t.shop('useAccount',{version:1},403);
   assert.equal(t.draft.state.accountId,null);
   assert.equal(t.calls.length,0);
 });

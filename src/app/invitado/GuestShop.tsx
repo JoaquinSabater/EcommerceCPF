@@ -357,6 +357,12 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         location.assign('/?desde=invitado');return;
       }
       const data=await res.json();
+      if(replica&&recheck&&res.ok&&data?.state==='empty'&&data.canConfirm===false&&Object.keys(data).length===2){
+        sessionStorage.removeItem(key+'.pending');
+        hold(false);setRecheck(false);preview(null);
+        say('No hay un pedido registrado. Revisá tu selección y los precios antes de confirmar.');
+        return;
+      }
       if(replica&&recheck&&(!res.ok||!hasReceipt(data))){
         requireStatus(data?.code==='USED'?usedMessage:pendingMessage);return;
       }

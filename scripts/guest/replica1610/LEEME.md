@@ -4,6 +4,8 @@
 
 Último cambio — Se unieron [cuentas 1.6.8](../erp168/LEEME.md) y [Fotos 1.6.9](../fotos169/LEEME.md). Esta entrega incluye ambas ramas. Usar una única copia. El modo nuevo viene apagado.
 
+> Para la 1.6.11 usar la [guía actual de integración y reversión](../replica1611/LEEME.md). Las instrucciones siguientes son históricas y corresponden a la 1.6.10.
+
 ## Qué se puede probar
 
 La tienda usa la revisión y el comprobante del servicio de cuentas. Para web se presenta la referencia del carrito, códigos y cantidades. Para WhatsApp se consulta la selección ya guardada y vinculada en el ERP mediante su referencia y versión. La confirmación necesita un clic, conformidad explícita, prueba y vencimiento vigentes. Se preserva el mínimo de USD 200 en primera compra y de USD 0 en recompra según la clasificación verificada. Una clasificación ausente bloquea el ensayo.

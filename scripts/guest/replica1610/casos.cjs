@@ -23,6 +23,9 @@ module.exports=async(pool,load)=>{
   assert.match(ddl,/^CREATE TABLE carrito_envio_1610 [^;]+;$/);
   await pool.query(ddl);
   let user=38,session=randomBytes(32),signedIn=true,purchase='repeat',effects=0,requestCount=0,reply,override;
+  const records=new Map(),seen=[];
+  let rawResponse;
+  const recorded=(s,orderId)=>records.set(s.cartId,{state:'recorded',orderId});
   const quote=(source=lines)=>({lines:source,totalCents:source.reduce((sum,r)=>sum+r.subtotal,0),canConfirm:true,
     proof:randomBytes(32).toString('hex'),expires:Date.now()+600000});
   const modules={'node:crypto':require('node:crypto'),'@/data/mysql':{db:pool},'./guestCatalog':{requireGuestLab},
@@ -32,6 +35,14 @@ module.exports=async(pool,load)=>{
       assert.equal(input.session,session.toString('hex'));
       assert.equal(input.customerId,user);
       requestCount++;
+      seen.push(input.route);
+      if(rawResponse)return rawResponse(input);
+      if(input.route==='estado'){
+        const {cartId,channel}=input.body;
+        assert.deepEqual(Object.keys(input.body).sort(),(channel==='web'?['cartId','channel','items']:
+          ['cartId','channel','items','ref','version']).sort());
+        return {customerId:override??user,result:records.get(cartId)??{state:'empty'}};
+      }
       const result=input.route==='cuenta'?{signedIn}:await reply(input);
       return {customerId:override??user,purchase,result};
     }}};
@@ -81,7 +92,7 @@ module.exports=async(pool,load)=>{
     assert.equal(route,'confirmar');
     effects++;
     await new Promise(resolve=>setTimeout(resolve,30));
-    return {orderId:1201,repeated:false};
+    recorded(s,1201);return {orderId:1201,repeated:false};
   };
   const results=await Promise.all(Array.from({length:6},()=>confirm(s,q)));
   assert.equal(effects,1);
@@ -102,12 +113,51 @@ module.exports=async(pool,load)=>{
   assert.equal((await web({...lost,action:'recover'})).code,'ERP_PENDING');
   assert.equal((await confirm(lost,receipt)).code,'ERP_PENDING');
   assert.equal(effects,2);
-  reply=()=>({orderId:1202,recovered:true});
+  recorded(lost,1202);
   assert.deepEqual(await web({...lost,action:'recover'}),{orderId:1202,recovered:true});
+  const history=selection();
+  session=randomBytes(32);
+  recorded(history,8201);
+  signedIn=false; // Ya no se puede cotizar. El estado aún admite la sesión del titular.
+  seen.length=0;
+  assert.deepEqual(await web({...history,action:'recover'}),{orderId:8201,recovered:true});
+  assert.deepEqual(seen,['estado']);
+  recorded(history,8202);
+  assert.equal((await web({...history,action:'recover'})).code,'ERP_PENDING');
+  signedIn=true;
+  const empty=selection();
+  assert.deepEqual(await web({...empty,action:'recover'}),{state:'empty',canConfirm:false});
+  assert.equal((await confirm(empty,receipt)).code,'CHANGED');
+  records.set(empty.cartId,{state:'pending'});
+  assert.equal((await web(empty)).code,'ERP_PENDING');
+  assert.equal((await web({...empty,action:'recover'})).code,'ERP_PENDING');
+  for(const bad of [{state:'pending',code:'INVALID',canConfirm:false},{state:'unknown'},{state:'empty',orderId:122},{state:'recorded'},{state:'recorded',orderId:-1}]){
+    records.set(empty.cartId,bad);
+    assert.equal((await web({...empty,action:'recover'})).code,'ERP_UNAVAILABLE');
+  }
+  for(const code of ['INVALID','LOGIN','ACCOUNT']){
+    rawResponse=()=>({code,canConfirm:false});
+    assert.deepEqual(await web({...empty,action:'recover'}),{code});
+  }
+  rawResponse=()=>({result:{state:'empty'}});
+  assert.equal((await web({...empty,action:'recover'})).code,'ERP_UNAVAILABLE');
+  rawResponse=undefined;
+  for(const unknown of [{code:'CHECK',canConfirm:false},{code:'INVALID',canConfirm:false,extra:1},null]){
+    const x=selection();
+    reply=()=>quote();
+    const a=await web(x);
+    if(!unknown)rawResponse=({route})=>route==='confirmar'?{code:'INVALID'}:
+      route==='estado'?{customerId:user,result:{state:'empty'}}:{customerId:user,purchase,result:{signedIn:true}};
+    else reply=()=>unknown;
+    assert.equal((await confirm(x,a)).code,'ERP_PENDING');
+    rawResponse=undefined;
+    assert.equal((await web({...x,action:'recover'})).code,'ERP_PENDING');
+  }
+  console.log('PASS · Histórico sin compra ni fila local. Sólo estado. Conflictos, vacío, pendiente, errores sin identidad y cierre incierto.');
   const ambiguous=selection();
   reply=()=>({code:'REVIEW'});
   assert.equal((await web(ambiguous)).code,'ERP_PENDING');
-  reply=()=>({orderId:1203,recovered:true});
+  recorded(ambiguous,1203);
   assert.equal((await web({...ambiguous,action:'recover'})).orderId,1203);
   console.log('PASS · Corte, conciliación y cotización sin acuse conservan el bloqueo hasta recuperar el comprobante.');
   for(const difference of [{kind:'stock',offered:0},{kind:'price',unitCents:235},{kind:'step',step:4},{kind:'unavailable'}]){
@@ -156,7 +206,7 @@ module.exports=async(pool,load)=>{
   };
   await assert.rejects(waCall('confirm',accept),{code:'ERP_PENDING'});
   assert.equal((await replicaStatus(wa,policy)).recoveryRequired,true);
-  reply=()=>({orderId:1204,recovered:true});
+  recorded(wa,1204);
   assert.equal((await waCall('recover')).orderId,1204);
   assert.equal((await replicaStatus(wa,policy)).orderId,1204);
   assert.equal((await pool.query('SELECT COUNT(*) AS n FROM pedido_preliminar'))[0][0].n,0);

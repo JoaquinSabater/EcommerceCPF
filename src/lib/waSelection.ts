@@ -14,6 +14,7 @@ import {verifyAuth,isAdmin} from './auth';
 import {accountEnabled,accountRow,activeAccount,cookie165} from './guestSession';
 import {erpAccount,erpMode,ErpIssue,replicaMode} from './erp168';
 import {replicaAccount,replicaStatus} from './erpReplica1610';
+import {claimAccount,issueAccountCode,syncSelection,verifyAccountCode} from './waReplica1611';
 import {activeList,isGuestSku,requireGuestLab,guestRows,project} from './guestCatalog';
 import {confirmGuest,reviewGuest,requireArmFirst,type ArmFirst} from './guestOrder';
 import {captureOpportunity,requestOpportunity,opportunityStatus,bindOpportunity,
@@ -148,6 +149,7 @@ export async function armSelection(req:NextRequest){
       const old=await findDraft(cx,'serie',series);
       if(old){
         check(old.titular===subject,'GONE',404);
+        if(old.state.replicaClaim)check(action==='revoke'||action==='accountCode','CHECK',409);
         if(old.state.erp168&&action!=='revoke'){
           check(erpMode(),'ERP_UNAVAILABLE',503);
           check(!!old.state.replica1610===replicaMode(),'LEGACY',409);
@@ -197,8 +199,8 @@ export async function armSelection(req:NextRequest){
         if(accountId!==null&&erpMode()){
           d.state.erp168=true;
           if(replicaMode()){
-            // Emisión firmada e idempotente. La réplica debe vincular esta referencia
-            // y versión con la cuenta y los artículos antes de permitir la revisión.
+            // La emisión privada no recibe cookies. Vincular sólo con la sesión
+            // del titular al abrir el enlace, después del COMMIT del borrador.
             check(!old,'LEGACY',409);
             d.state.replica1610=true;
             await persist(cx,d,true);
@@ -271,6 +273,19 @@ export async function armSelection(req:NextRequest){
         await persist(cx,old);return link(old);
       }
       live(old);
+      if(action==='accountCode'){
+        check(replicaMode()&&s.arm&&!s.signup&&!s.accountId&&!s.pendingId,'ACCOUNT',403);
+        // Canal privado y firmado. Sólo la conversación verificada recibe el
+        // código del ERP. Nunca reutilizar el código local del invitado.
+        check(getRateLimiter().check('accountCode:'+old.enlace,1,60000).allowed,'WAIT',429);
+        const ref=reference(key,old);
+        check(same(sha(ref),old.enlace),'GONE',404);
+        return async()=>{
+          const data=await issueAccountCode(ref);
+          await transaction(db,async tx=>{await unchanged(tx,series,old);live(old)});
+          return reply(data);
+        };
+      }
       if(action==='code'){
         check(!s.accountId,'LOGIN',401);
         check(!s.otp||s.otp.until<=now+240000,'WAIT',429);
@@ -370,7 +385,7 @@ async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
   s.edited=true;s.intent=intent();s.until=Date.now()+7*DAY;s.version++;
 }
 
-// 1.6.10 · El ERP conserva las líneas vinculadas a la referencia. No editar
+// 1.6.11 · El ERP conserva las líneas vinculadas a la referencia. No editar
 // la copia local ni sustituir una referencia durante una compra en curso.
 async function replicaSelection(req:NextRequest,key:string,d:Draft,b:Payload,account:number){
   const s=d.state;
@@ -385,8 +400,24 @@ async function replicaSelection(req:NextRequest,key:string,d:Draft,b:Payload,acc
     check(row&&row.id===s.accountId&&row.account===account,'ACCOUNT',403);
   });
   const policy={...waPolicy(key,d.enlace),req,beforeConfirm:revalidate};
+  // El ERP relee la versión y los artículos del borrador ya persistido.
+  // Se puede repetir la vinculación al reabrir sin renovar la cotización.
+  if(action==='open'||action==='review'){
+    if(action==='review')check(s.version===b.version,'STALE',409);
+    try{await syncSelection(req,ref)}
+    catch(error){
+      if(action!=='open')throw error;
+      // Puede faltar la clasificación comercial actual y existir un acuse
+      // histórico. Sólo el estado autenticado permite mostrar ese número.
+      const historical=await replicaStatus(input,policy);
+      if(!valid(historical.orderId))throw error;
+      await revalidate();
+      return reply({orderId:historical.orderId,recovered:true});
+    }
+    await revalidate();
+  }
   if(action==='open'){
-    // Lectura del comprobante o bloqueo local. No emitir otra cotización acá.
+    // Lectura del comprobante o bloqueo. No emitir otra cotización acá.
     const status=await replicaStatus(input,policy);
     await revalidate();
     return view(s,status.orderId,undefined,status.recoveryRequired);
@@ -401,6 +432,46 @@ async function replicaSelection(req:NextRequest,key:string,d:Draft,b:Payload,acc
   const result=await replicaAccount({...input,action,previousCents:s.items.map(i=>i.unitCents)},policy);
   await revalidate();
   return reply(result);
+}
+
+// El ERP comprueba que el código, la sesión y el CUIT del CRM correspondan.
+// Hasta su autorización no se muestra el borrador desde la sesión de cuenta.
+async function resumeReplica(req:NextRequest,key:string,d:Draft,b:Payload,id:number,account:number){
+  const s=d.state;
+  const {ref,action}=b;
+  check(s.arm&&!s.pendingId&&!s.signup&&!s.accountId&&ref64(ref)&&same(ref,reference(key,d)),'ACCOUNT',403);
+  check(!s.replicaClaim||s.replicaClaim===id,'ACCOUNT',403);
+  const prospectId=s.arm.prospectId;
+  const receiptOfCheck=()=>reply({verified:true,version:s.version});
+  if(action==='open'){
+    check(s.replicaClaim===id,'LOGIN',401);
+    return receiptOfCheck();
+  }
+  const store=async(next:State)=>transaction(db,async tx=>{
+    await unchanged(tx,d.serie,d);
+    live(d);
+    const current=await activeAccount(tx,req,process.env.JWT_SECRET!,true);
+    check(current&&current.id===id&&current.account===account,'ACCOUNT',403);
+    await persist(tx,{...d,state:next});
+  });
+  if(action==='verify'){
+    check(typeof b.code==='string','LOGIN',401);
+    await verifyAccountCode(req,ref,b.code,s.version);
+    const next={...s,replicaClaim:id};
+    delete next.otp;
+    await store(next);
+    return receiptOfCheck();
+  }
+  check(action==='useAccount'&&s.replicaClaim===id,'ACCOUNT',403);
+  check(s.version===b.version,'STALE',409);
+  // Si se corta entre la aceptación y la persistencia local, el usuario puede
+  // reanudar con la misma versión anterior. No abrir una oportunidad nueva.
+  const version=await claimAccount(req,ref,s.version);
+  const next:State={...s,existingFrom:prospectId,accountId:id,version,edited:true,erp168:true,replica1610:true,
+    linkedItemsHash:sha(JSON.stringify({items:s.items,accountId:id}))};
+  delete next.arm;delete next.replicaClaim;
+  await store(next);
+  return replicaSelection(req,key,{...d,state:next},{action:'open',ref},account);
 }
 
 // 1.6.8 · La tienda conserva la selección. No decide la habilitación, el
@@ -537,7 +608,7 @@ export async function customerSelection(req:NextRequest){
       const ip=req.headers.get('x-real-ip')||req.headers.get('x-forwarded-for')||'unknown';
       check(getRateLimiter().check('guest-stock:'+ip,30,60000).allowed,'LIMIT',429);
     }
-    if(accountEnabled()&&(b.action==='guestReview'||b.action==='useAccount')){
+    if(accountEnabled()&&(b.action==='guestReview'||b.action==='useAccount'||(b.action==='verify'&&replicaMode()))){
       const ip=req.headers.get('x-real-ip')||req.headers.get('x-forwarded-for')||'local';
       check(getRateLimiter().check('check165:'+sha(ip),30,60000).allowed,'LIMIT',429);
     }
@@ -567,10 +638,18 @@ export async function customerSelection(req:NextRequest){
       live(d);
       const s=d.state;
       if(s.arm)check(digitalEnabled(),'OFF',404);
+      const accountLink=s.arm&&!s.signup&&!s.accountId&&!s.pendingId;
+      if(s.replicaClaim||((action==='useAccount'||action==='verify'||(action==='open'&&accountLink))
+         &&replicaMode()&&req.cookies.has(cookie165))){
+        check(replicaMode()&&s.arm&&!s.pendingId&&!s.signup&&!s.accountId,'ACCOUNT',403);
+        check(req.cookies.has(cookie165),'LOGIN',401);
+        const row=await activeAccount(cx,req,process.env.JWT_SECRET!,true);
+        check(row&&row.doc.length===11,'LOGIN',401);
+        check(!(await receipt(cx,s)),'USED',409);
+        return ()=>resumeReplica(req,key,d,b,row.id,row.account);
+      }
       if(action==='useAccount'){
-        // El código de esta tienda no prueba que el ERP haya verificado el
-        // enlace. En réplica se exige una selección ya vinculada a la cuenta.
-        check(!replicaMode(),'LEGACY',409);
+        check(!replicaMode(),'LOGIN',401);
         // Sólo después de verificar el enlace por código y la contraseña de la cuenta.
         check(s.arm&&!s.pendingId&&!s.accountId&&!s.signup&&established(req,key,d),'ACCOUNT',403);
         check(s.version===b.version,'STALE',409);
