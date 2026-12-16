@@ -1,7 +1,7 @@
-// 1.6.7 · Acceso desde el administrador autenticado. Las fotos pertenecen al ítem.
+// 1.6.9 · Fotos del ítem desde administración o desde el acceso individual de fotos.
 import 'server-only';
 import {createHash} from 'node:crypto';
-import type {Pool,ResultSetHeader,RowDataPacket} from 'mysql2/promise';
+import type {Pool,PoolConnection,ResultSetHeader,RowDataPacket} from 'mysql2/promise';
 import {guestImages} from './guestImages';
 
 const columns={
@@ -46,7 +46,11 @@ export async function readPhotos(db:Pool,itemId:number):Promise<View>{
   return view(itemId,await snapshot(db,itemId));
 }
 
-export async function savePhoto(db:Pool,itemId:number,version:string,slot:string,publicId:string):Promise<View>{
+export type PhotoOperator={actor:number;lock:(cx:PoolConnection)=>Promise<void>};
+export async function savePhoto(db:Pool,itemId:number,version:string,slot:string,publicId:string,
+    operator?:PhotoOperator):Promise<View>{
+  if(operator!==undefined&&(!Number.isSafeInteger(operator.actor)||operator.actor<=0||typeof operator.lock!=='function'))
+    fail('INVALID');
   validateItem(itemId);
   if(typeof slot!=='string'||!Object.hasOwn(columns,slot)||
     typeof version!=='string'||!/^[a-f0-9]{64}$/.test(version))fail('INVALID');
@@ -63,6 +67,9 @@ export async function savePhoto(db:Pool,itemId:number,version:string,slot:string
     if(!items.length)fail('MISSING');
     const current=await snapshot(cx,itemId,true);
     if(current.version!==version)fail('CONFLICT');
+    // La carga pudo demorar. Bloquear y verificar la misma sesión antes de
+    // modificar el ítem. El evento se confirma junto con la foto o se revierte.
+    if(operator)await operator.lock(cx);
     const [write]=current.exists
       ?await cx.execute<ResultSetHeader>('UPDATE item_detalle SET '+column+'=? WHERE item_id=?',[publicId,itemId])
       :await cx.execute<ResultSetHeader>('INSERT INTO item_detalle (item_id,'+column+') VALUES (?,?)',[itemId,publicId]);
@@ -71,6 +78,11 @@ export async function savePhoto(db:Pool,itemId:number,version:string,slot:string
     if(saved.row[key]!==publicId||current.exists&&slots.some(k=>k!==key&&saved.row[k]!==current.row[k]))fail('CONFLICT');
     const result=view(itemId,saved);
     if(!result.photos[key])fail('CONFLICT');
+    if(operator){
+      const [event]=await cx.execute<ResultSetHeader>(
+        'INSERT INTO fotos_eventos_169 (operador_id,item_id,posicion) VALUES (?,?,?)',[operator.actor,itemId,key]);
+      if(event.affectedRows!==1)throw Error('No se pudo registrar el cambio de foto');
+    }
     await cx.commit();
     return result;
   }catch(err){

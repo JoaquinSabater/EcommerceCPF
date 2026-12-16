@@ -17,6 +17,8 @@ export default function RouteGuard({ children }: RouteGuardProps) {
   const token = useSearchParams().get('token');
   const guest = process.env.NEXT_PUBLIC_GUEST_CART === '1';
   // Un solo responsable por acceso. Los enlaces de contraseña y stock tienen su propio circuito.
+  // La gestión de fotos tiene su propia sesión de personal. No inicia el carrito.
+  if (path === '/fotos') return <>{children}</>;
   if (path === '/prospecto-order') return <>{children}</>;
   if (token !== null && (path === '/' || path === '/public' || path.startsWith('/public/') ||
       (guest && path === '/invitado'))) {
