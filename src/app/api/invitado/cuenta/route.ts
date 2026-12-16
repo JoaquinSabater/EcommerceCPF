@@ -57,7 +57,15 @@ export async function POST(req:NextRequest){
         res.cookies.set(name,'',{secure:true,sameSite:'strict',path:'/',maxAge:0});
       return res;
     }
-    if(action==='status')return reply(200,!!await activeAccount(db,req,key));
+    const {replicaMode}=await import('@/lib/erp168');
+    const replica=replicaMode();
+    if(action==='status'){
+      const account=await activeAccount(db,req,key);
+      if(!account||!replica)return reply(200,!!account);
+      // Este estado sólo acredita la sesión. Nunca implica que no exista un pedido.
+      const {replicaSession}=await import('@/lib/erpReplica1610');
+      return reply(200,await replicaSession(req,account.id));
+    }
     if(typeof cuit!=='string'||cuit.length>16||!/^[\d .-]+$/.test(cuit)||
       typeof password!=='string'||!password.trim()||password.includes('\0')||Buffer.byteLength(password)>72)return reply(400);
     const document=cuit.replace(/[ .-]/g,'');

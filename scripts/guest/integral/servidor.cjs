@@ -99,6 +99,8 @@ async function run(){
   });
   try{
     await seed(pool,password);
+    const replica=process.env.GUEST_REPLICA_V1610==='1'?require('../replica1610/flujo.cjs'):null;
+    if(replica)await replica.install({pool,tmp});
     if(process.env.GUEST_ERP_SHEETS==='1'){
       // Solo en la base efímera. La tienda se limita a consultar las tablas existentes.
       await pool.query('CREATE TABLE item_fichas (item_id INT PRIMARY KEY, revision INT NOT NULL, actual JSON, propuesta JSON, FOREIGN KEY (item_id) REFERENCES items(id))');
@@ -121,6 +123,7 @@ async function run(){
     serve=shop.getRequestHandler();
     assert.equal(process.cwd(),data);
     console.log('PASS · HTTPS local listo. Inicio con verificación de contraseña y cuenta de ensayo.');
+    if(replica)return await replica.run({pool,tmp,origin});
     if(whatsapp){
       // En el escenario digital se crea la cuenta de prueba después de la solicitud de alta.
       const crearCuenta=async()=>{

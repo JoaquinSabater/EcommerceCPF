@@ -36,3 +36,32 @@ export async function exchange168(input:Request168):Promise<unknown>{
     return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
   }finally{reader.releaseLock()}
 }
+
+// Laboratorio 1.6.10. Canal privado entre procesos, sin sockets expuestos,
+// sin shell, sin heredar secretos de la aplicación y sin reintentar escrituras.
+// El adaptador resuelve la huella contra su propia sesión ERP revocable.
+export type Exchange1610={
+  route:'cuenta'|'revisar'|'confirmar'|'seleccion';
+  body:Record<string,unknown>; session:string; customerId:number;
+};
+export async function exchange1610(request:Exchange1610):Promise<unknown>{
+  const {execFile}=await import('node:child_process');
+  const bridge=process.env.GUEST_ERP_1610_BRIDGE;
+  const binary=bridge?.endsWith('.php')?process.env.GUEST_ERP_1610_PHP:process.execPath;
+  if(!bridge?.startsWith('/')||!binary?.startsWith('/')||!/^\/.+\.(cjs|php)$/.test(bridge)||
+     process.env.GUEST_REPLICA_V1610!=='1'||process.env.NEXT_PUBLIC_GUEST_REPLICA_V1610!=='1')throw Error('LAB');
+  const input=JSON.stringify(request);
+  if(Buffer.byteLength(input)>32768)throw Error('SIZE');
+  return new Promise((resolve,reject)=>{
+    const fail=()=>reject(Error('BRIDGE'));
+    const child=execFile(binary,[bridge],{
+      env:{LANG:'C',TZ:'UTC',NODE_ENV:'test'},timeout:5500,killSignal:'SIGKILL',maxBuffer:524288,encoding:null,shell:false
+    },(err,out,diagnostic)=>{
+      if(err||diagnostic.length)return fail();
+      try{resolve(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(out)))}catch{fail()}
+    });
+    if(!child.stdin)return fail();
+    child.stdin.on('error',fail);
+    child.stdin.end(input);
+  });
+}

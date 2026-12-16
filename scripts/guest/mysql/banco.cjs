@@ -23,6 +23,7 @@ function cargador(pool){
   function load(ruta,base=src){
     if(ruta==='node:crypto'||ruta==='crypto')return require('node:crypto');
     if(ruta==='server-only')return {};
+    if(ruta==='bcryptjs')return fromShop('bcryptjs');
     assert(typeof ruta==='string'&&ruta.length>0);
     let archivo;
     if(ruta.startsWith('@/'))archivo=path.resolve(src,ruta.slice(2));

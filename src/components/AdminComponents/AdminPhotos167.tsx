@@ -10,7 +10,7 @@ type Slot = keyof typeof labels;
 const slots = Object.keys(labels) as Slot[];
 const formats = ['image/jpeg', 'image/png', 'image/webp'];
 type Gallery = { itemId: number; version: string; photos: Record<Slot, string | null> };
-type Props = { item: { id: number; nombre: string }; onClose?: () => void };
+type Props = { item: { id: number; nombre: string }; onClose?: () => void; onStaffExpired?: () => void };
 
 function validGallery(data: Partial<Gallery> | null, id: number): data is Gallery {
   if (!data || data.itemId !== id || typeof data.version !== 'string' || !data.version || !data.photos) return false;
@@ -28,7 +28,7 @@ function CurrentPhoto({ url, alt }: { url: string | null; alt: string }) {
   return <img src={url} alt={alt} referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
-export default function AdminPhotos167({ item, onClose }: Props) {
+export default function AdminPhotos167({ item, onClose, onStaffExpired }: Props) {
   const title = useId();
   const hint = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -54,11 +54,16 @@ export default function AdminPhotos167({ item, onClose }: Props) {
     setNotice('');
     const timeout = window.setTimeout(() => controller.abort(), 45000);
     try {
-      const response = await fetch('/api/admin/items/fotos?id=' + item.id, {
+      const endpoint = onStaffExpired ? '/api/fotos/imagen' : '/api/admin/items/fotos';
+      const response = await fetch(endpoint + '?id=' + item.id, {
         method: upload ? 'POST' : 'GET', body: upload, cache: 'no-store',
         credentials: 'same-origin', mode: 'same-origin', redirect: 'error', signal: controller.signal
       });
       if (active.current !== controller) return;
+      if (onStaffExpired && (response.status === 401 || response.status === 403)) {
+        onStaffExpired();
+        return;
+      }
       if (response.status === 409) {
         setGallery(null);
         setError(upload
@@ -95,7 +100,7 @@ export default function AdminPhotos167({ item, onClose }: Props) {
         setBusy(null);
       }
     }
-  }, [item.id]);
+  }, [item.id, onStaffExpired]);
 
   useEffect(() => {
     const node = dialog.current;

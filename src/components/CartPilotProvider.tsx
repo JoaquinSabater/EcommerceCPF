@@ -16,6 +16,8 @@ export function useCartPilot() {
 export default function CartPilotProvider({children}: {children: ReactNode}) {
   const path = usePathname();
   // El mismo proveedor permanece montado al navegar por la tienda.
+  // La gestión de fotos tiene su propia sesión de personal. No inicia el carrito.
+  if (path === '/fotos') return <>{children}</>;
   if (path === '/prospecto-order' ||
       (process.env.NEXT_PUBLIC_GUEST_CART === '1' && (path === '/invitado' || path === '/invitado/seleccion'))) return <>{children}</>;
   if (path !== '/public' && !path.startsWith('/public/')) {

@@ -12,7 +12,8 @@ import {db} from '@/data/mysql';
 import {POST as signIn} from '@/app/api/auth/login/route';
 import {verifyAuth,isAdmin} from './auth';
 import {accountEnabled,accountRow,activeAccount,cookie165} from './guestSession';
-import {erpAccount,erpMode,ErpIssue} from './erp168';
+import {erpAccount,erpMode,ErpIssue,replicaMode} from './erp168';
+import {replicaAccount,replicaStatus} from './erpReplica1610';
 import {activeList,isGuestSku,requireGuestLab,guestRows,project} from './guestCatalog';
 import {confirmGuest,reviewGuest,requireArmFirst,type ArmFirst} from './guestOrder';
 import {captureOpportunity,requestOpportunity,opportunityStatus,bindOpportunity,
@@ -147,7 +148,10 @@ export async function armSelection(req:NextRequest){
       const old=await findDraft(cx,'serie',series);
       if(old){
         check(old.titular===subject,'GONE',404);
-        if(old.state.erp168&&action!=='revoke')check(erpMode(),'ERP_UNAVAILABLE',503);
+        if(old.state.erp168&&action!=='revoke'){
+          check(erpMode(),'ERP_UNAVAILABLE',503);
+          check(!!old.state.replica1610===replicaMode(),'LEGACY',409);
+        }
         if(old.state.arm&&action!=='revoke')check(digitalEnabled(),'OFF',404);
       }
       if(action==='register'){
@@ -182,6 +186,7 @@ export async function armSelection(req:NextRequest){
             return link(old);
           }
           check(revision>old.state.revision,'STALE',409);
+          if(accountId!==null&&replicaMode())throw new Problem(409,'LEGACY');
           if(!old.state.erp168)check(!(await receipt(cx,old.state)),'USED',409);
           // Una nueva cotización no puede pisar una edición del cliente.
           check(!old.state.edited&&!old.state.signup&&old.state.accountId===accountId,'MERGE',409);
@@ -191,6 +196,14 @@ export async function armSelection(req:NextRequest){
         d.enlace=sha(reference(key,d));
         if(accountId!==null&&erpMode()){
           d.state.erp168=true;
+          if(replicaMode()){
+            // Emisión firmada e idempotente. La réplica debe vincular esta referencia
+            // y versión con la cuenta y los artículos antes de permitir la revisión.
+            check(!old,'LEGACY',409);
+            d.state.replica1610=true;
+            await persist(cx,d,true);
+            return link(d);
+          }
           if(old){
             d.state.intent=old.state.intent;
             d.state.version=old.state.version+1;
@@ -242,12 +255,16 @@ export async function armSelection(req:NextRequest){
         const data={revision,generation:s.generation,signup:s.signup,bound:!!s.accountId,edited:s.edited,expires:s.expires};
         if(s.accountId&&!s.arm&&erpMode()){
           if(!s.erp168&&await receipt(cx,s))return reply({...data,received:true});
+          // El adaptador del chat no tiene la sesión revocable del cliente.
+          // La falta de un acuse consultable nunca equivale a "sin pedido".
+          if(replicaMode())throw new Problem(409,'ERP_PENDING');
           return async()=>reply({...data,received:!!await accountStatus(old,key)});
         }
         return reply({...data,received:!!await receipt(cx,s),
           opportunity:s.arm?await opportunityStatus(cx,series,subject):undefined});
       }
       if(action==='renew'){
+        if(s.accountId&&!s.arm)check(!replicaMode(),'LEGACY',409);
         check(payload.generation===s.generation,'STALE',409);
         s.generation++;s.expires=Math.min(s.until,now+DAY);delete s.otp;
         old.enlace=sha(reference(key,old));
@@ -282,6 +299,7 @@ export async function armSelection(req:NextRequest){
         // El alta sin oportunidad asociada corresponde al circuito anterior.
         // No crear por esta vía una cuenta nueva ni eludir la validación CRM.
         check(s.erp168&&s.accountId===accountId,'ACCOUNT',403);
+        check(!replicaMode(),'LEGACY',409);
         return async()=>{await accountStatus(old,key);return reply({bound:true})};
       }else await enabled(cx,accountId);
       if(!s.accountId){s.accountId=accountId;s.version++;delete s.otp;await persist(cx,old)}
@@ -313,8 +331,9 @@ async function authenticate(req:NextRequest,b:Payload){
   check(result.ok&&valid(user?.id)&&!user.isAdmin,'LOGIN',401);
   return Number(user.id);
 }
-function view(s:State,orderId?:number,progress?:Awaited<ReturnType<typeof guestStage>>){
+function view(s:State,orderId?:number,progress?:Awaited<ReturnType<typeof guestStage>>,recoveryRequired?:boolean){
   return reply({revision:s.revision,version:s.version,account:s.accountId!==null,signup:s.signup,items:s.items,orderId,
+    recoveryRequired:recoveryRequired||undefined,
     pending:s.pendingId?true:undefined,...progress,
     digital:s.arm?true:undefined});
 }
@@ -349,6 +368,39 @@ async function edit(cx:PoolConnection,s:State,items:unknown,arm?:ArmFirst){
   });
   s.items=parseItems(next,250);
   s.edited=true;s.intent=intent();s.until=Date.now()+7*DAY;s.version++;
+}
+
+// 1.6.10 · El ERP conserva las líneas vinculadas a la referencia. No editar
+// la copia local ni sustituir una referencia durante una compra en curso.
+async function replicaSelection(req:NextRequest,key:string,d:Draft,b:Payload,account:number){
+  const s=d.state;
+  const {action,ref}=b;
+  check(s.replica1610&&same(ref,reference(key,d))&&ref64(ref),'GONE',404);
+  const draft=accountInput(d);
+  const input={...draft,link:{...draft.link,ref}};
+  const revalidate=()=>transaction(db,async tx=>{
+    await unchanged(tx,d.serie,d);
+    live(d);
+    const row=await activeAccount(tx,req,process.env.JWT_SECRET!,true);
+    check(row&&row.id===s.accountId&&row.account===account,'ACCOUNT',403);
+  });
+  const policy={...waPolicy(key,d.enlace),req,beforeConfirm:revalidate};
+  if(action==='open'){
+    // Lectura del comprobante o bloqueo local. No emitir otra cotización acá.
+    const status=await replicaStatus(input,policy);
+    await revalidate();
+    return view(s,status.orderId,undefined,status.recoveryRequired);
+  }
+  check(s.version===b.version,'STALE',409);
+  check(action==='review'||action==='recover'||action==='confirm','LEGACY',409);
+  if(action==='confirm'){
+    check(process.env.GUEST_CART_CHECKOUT==='1','OFF',404);
+    check(b.accepted===true);
+    return reply(await replicaAccount({...input,action,accepted:true,proof:b.proof,expires:b.expires},policy));
+  }
+  const result=await replicaAccount({...input,action,previousCents:s.items.map(i=>i.unitCents)},policy);
+  await revalidate();
+  return reply(result);
 }
 
 // 1.6.8 · La tienda conserva la selección. No decide la habilitación, el
@@ -449,6 +501,10 @@ async function guestAction(cx:PoolConnection,key:string,v:Parameters<typeof pend
 // Cada navegador aporta además una sesión firmada sin datos de la ficha.
 async function webGuest(req:NextRequest,key:string,b:Payload){
   requirePending();
+  // El alta web 1510 pertenece al ERP en el puente y en la réplica. Aunque
+  // una pestaña anterior conserve una sesión local, nunca abrir otro pedido.
+  // Los faltantes siguen en la tienda. Este filtro no alcanza al enlace de WA.
+  if(!stockRequest(b.action))check(process.env.NEXT_PUBLIC_GUEST_BRIDGE_V167!=='1'&&!replicaMode(),'OFF',404);
   check(!req.cookies.has('auth_token')&&!req.cookies.has('auth_user')&&!req.cookies.has('prospecto_token'),'ACCOUNT',403);
   const {action,cartId}=b;
   if(accountEnabled()&&req.cookies.has(cookie165)&&action!=='guestStatus'){
@@ -490,6 +546,8 @@ export async function customerSelection(req:NextRequest){
     check(ref64(ref)&&typeof action==='string');
     const fields:Record<string,string[]>={open:[],verify:['code'],login:['cuil','password'],signup:['version'],
       save:['version','items'],review:['version'],confirm:['version','expires','proof']};
+    if(action==='recover'&&replicaMode())fields.recover=['version'];
+    if(action==='confirm'&&replicaMode())fields.confirm.push('accepted');
     if(accountEnabled())fields.useAccount=['version'];
     const pending=Object.hasOwn(guestFields,action);
     if(pending)fields[action]=['version',...guestFields[action]];
@@ -500,6 +558,7 @@ export async function customerSelection(req:NextRequest){
     if(req.cookies.has('auth_token')||req.cookies.has('auth_user')){
       check(current.authenticated&&current.user&&current.user.authenticatedByPassword&&!isAdmin(current.user),'LOGIN',401);
     }
+    if(action==='login')check(!replicaMode(),'LOGIN',401);
     const loginId=action==='login'?await authenticate(req,b):undefined;
     const hash=sha(ref);
     const policy=waPolicy(key,hash);
@@ -509,6 +568,9 @@ export async function customerSelection(req:NextRequest){
       const s=d.state;
       if(s.arm)check(digitalEnabled(),'OFF',404);
       if(action==='useAccount'){
+        // El código de esta tienda no prueba que el ERP haya verificado el
+        // enlace. En réplica se exige una selección ya vinculada a la cuenta.
+        check(!replicaMode(),'LEGACY',409);
         // Sólo después de verificar el enlace por código y la contraseña de la cuenta.
         check(s.arm&&!s.pendingId&&!s.accountId&&!s.signup&&established(req,key,d),'ACCOUNT',403);
         check(s.version===b.version,'STALE',409);
@@ -583,6 +645,11 @@ export async function customerSelection(req:NextRequest){
       }
       if(s.accountId&&!s.arm&&(s.erp168||erpMode())){
         check(erpMode(),'ERP_UNAVAILABLE',503);
+        if(s.erp168)check(!!s.replica1610===replicaMode(),'LEGACY',409);
+        if(s.replica1610){
+          check(req.cookies.has(cookie165)&&webUser&&webUser.id===s.accountId,'LOGIN',401);
+          return ()=>replicaSelection(req,key,d,b,webUser.account);
+        }
         if(current.user||req.cookies.has(cookie165))check(webUser?.id===s.accountId,'ACCOUNT',403);
         else check((await accountRow(cx,s.accountId,true))?.id===s.accountId,'ACCOUNT',403);
         if(!s.erp168){
@@ -592,6 +659,7 @@ export async function customerSelection(req:NextRequest){
             const res=view(s,prior);
             return loginId?session(key,d,res):res;
           }
+          check(!replicaMode(),'LEGACY',409);
           s.erp168=true;
           await persist(cx,d);
         }

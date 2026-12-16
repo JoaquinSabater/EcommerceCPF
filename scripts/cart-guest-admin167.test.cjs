@@ -20,6 +20,7 @@ const images={};
 compile('lib/guestImages.ts')(images);
 const sample=images.guestImages({item_id:37,cover:'productos/37/portada/foto'}).image;
 const cloud=new URL(sample).pathname.split('/')[1];
+const handler=compile('lib/photoHandler169.ts');
 const route=compile('app/api/admin/items/fotos/route.ts');
 function build({off=false,auth=200,password=true,expired=false,changed=false,allowed=true,
   wrong=false,otherCloud=false}={}){
@@ -40,7 +41,8 @@ function build({off=false,auth=200,password=true,expired=false,changed=false,all
     '@/lib/rate-limit':{getRateLimiter:()=>({check:()=>({allowed})}),RateLimitConfigs:{upload:{}}},
     '@/lib/adminPhotos167':{
       readPhotos:async(_,id)=>{seen.push('read');return {itemId:id,photos:{cover:null},version:expired?'b'.repeat(64):version}},
-      savePhoto:async(_,id,current,slot,asset)=>{
+      savePhoto:async(_,id,current,slot,asset,operator)=>{
+        assert.equal(operator,undefined);
         seen.push('write');
         if(changed)throw Object.assign(Error(),{code:'CONFLICT'});
         assert.equal(id,37);assert.equal(current,version);
@@ -51,10 +53,13 @@ function build({off=false,auth=200,password=true,expired=false,changed=false,all
     }
   };
   const out={};
-  route(out,name=>{assert(api[name]);return api[name]},{env:{
+  const resolve=name=>{assert(api[name]);return api[name]};
+  const processMock={env:{
     NEXT_PUBLIC_ADMIN_PHOTOS_V167:'1',ADMIN_PHOTOS_V167:off?'0':'1',
     CLOUDINARY_CLOUD_NAME:otherCloud?'otra':cloud,CLOUDINARY_API_KEY:'ensayo',CLOUDINARY_API_SECRET:'ensayo'
-  }});
+  }};
+  handler(api['@/lib/photoHandler169']={},resolve,processMock);
+  route(out,resolve,processMock);
   return {seen,get:()=>out.GET(new Request(url)),save:async(values={},source=origin)=>{
     const body=new FormData();
     for(const [k,v] of Object.entries({slot:'cover',version,file,...values}))body.append(k,v);

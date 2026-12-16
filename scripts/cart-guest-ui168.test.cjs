@@ -22,15 +22,18 @@ const updated={...quote,lines:[{...quote.lines[0],cents:215,subtotal:1075},...qu
 const store=()=>new Map([[key,JSON.stringify(cart)]]);
 const compiled=new Map();
 const env={NEXT_PUBLIC_GUEST_ERP_V168:'1'};
+const replica={...env,NEXT_PUBLIC_GUEST_ACCOUNT_V165:'1',NEXT_PUBLIC_GUEST_REPLICA_V1610:'1'};
 const idle=()=>new Promise(resolve=>setImmediate(resolve));
 const jsx=(type,props)=>({type,props});
 const visit=element=>Array.isArray(element)?element.flatMap(visit):
   element?.props?[element,...visit(element.props.children)]:[element];
 const display=element=>visit(element).filter(x=>typeof x==='string'||typeof x==='number').join('');
 
-async function screen(channel,replies,storage=store(),config=env){
+async function screen(channel,replies,storage=store(),config=env,search='',active=true){
   const wa=channel==='wa',calls=[],state=[],effects=[];
-  let index=0,tree;
+  let index=0,tree,accountChange;
+  const session={enabled:config.NEXT_PUBLIC_GUEST_ACCOUNT_V165==='1',active,ready:true,
+    button:()=>null,expire(){session.active=false},enter(){}};
   const hooks={
     useState(initial){
       const i=index++;
@@ -41,14 +44,14 @@ async function screen(channel,replies,storage=store(),config=env){
   };
   const modules={
     'react/jsx-runtime':{jsx,jsxs:jsx},react:hooks,
-    GuestAccount:{useGuestAccount:()=>({active:true,ready:true,button:()=>null})},
+    GuestAccount:{useGuestAccount:(_enabled,change)=>{accountChange=change;return session}},
     pendingRequest:{bridgeRecovery:()=>({kind:'none'})},DesignBrowser:{clearChoice:{}},
     useGuestResults:{useGuestResults:()=>({load:'loaded',options:[],rows:[],groups:[],
       all:quote.lines.map(row=>({...row,step:1}))})}
   };
   const resolve=name=>modules[name]??modules[name.split('/').pop()]??{default:{}};
   const browser={addEventListener(){},removeEventListener(){},scrollTo(){},matchMedia:()=>browser};
-  const location={hash:wa?'#'+ref:'',search:''};
+  const location={hash:wa?'#'+ref:'',search};
   const sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   const fetch=async(url,init)=>{
     calls.push({url,...JSON.parse(init.body)});
@@ -73,7 +76,9 @@ async function screen(channel,replies,storage=store(),config=env){
   function render(){index=0;effects.length=0;tree=component({smart:true,compare:true})}
   render();for(const mount of effects)mount();await idle();render();
   const button=label=>visit(tree).find(el=>el?.type==='button'&&(display(el)===label||el.props['aria-label']===label));
-  return {calls,button,text:()=>display(tree),props:()=>visit(tree).map(el=>el?.props).filter(Boolean),async click(label){
+  return {calls,button,text:()=>display(tree),props:()=>visit(tree).map(el=>el?.props).filter(Boolean),
+    async signIn(){session.active=true;accountChange(true,true);await idle();render()},
+    async click(label){
     const node=button(label);
     assert(node&&!node.props.disabled,'Falta botón habilitado '+label);
     await node.props.onClick();await idle();render();
@@ -216,4 +221,99 @@ test('Sin activar el conector se conserva el circuito web anterior',async()=>{
   const page=await screen('web',[quote,new Error('sin respuesta')],store(),{});
   await page.click('Revisar para confirmar');await page.click('Confirmar pedido');
   assert(page.button('Comprobar envío'));
+});
+
+test('Réplica web · aceptación en un solo clic, pérdida de respuesta y recuperación manual del mismo carrito',async()=>{
+  const saved=store(),page=await screen('web',[quote,new Error('sin respuesta')],saved,replica);
+  await page.click('Revisar para confirmar');
+  assert.equal(page.calls.length,1);assert(!('accepted' in page.calls[0]));
+  await Promise.all([page.click('Confirmar pedido'),page.click('Confirmar pedido')]);
+  assert.equal(page.calls.length,2);
+  assert.deepEqual(page.calls.at(-1),{url:'/api/invitado/confirmar',cartId:cart.cartId,items,
+    proof:quote.proof,expires:quote.expires,accepted:true});
+  assert.equal(saved.get(key+'.pending'),cart.cartId);
+  const back=await screen('web',[{status:401},quote,{status:409,code:'CHANGED'},{orderId:168},ack],saved,replica,'?revisar=1');
+  assert.equal(back.calls.length,0);
+  await back.click('Verificar envío anterior');await back.signIn();
+  assert.equal(back.calls.length,1);
+  for(let i=0;i<4;i++){
+    assert(!back.button('Confirmar pedido')&&!back.button('Vaciar carrito'));
+    assert.equal(saved.get(key+'.pending'),cart.cartId);
+    await back.click('Verificar envío anterior');
+  }
+  for(const call of back.calls)assert.deepEqual(call,{url:'/api/invitado/revisar',cartId:cart.cartId,items,action:'recover'});
+  assert.match(back.text(),/Pedido recibido · Nº 168/);
+  assert(!saved.has(key+'.pending'));
+});
+
+test('Réplica web · pendiente descubierto al revisar, sin autorización implícita al recuperar',async()=>{
+  const saved=store(),page=await screen('web',[pending,quote,ack],saved,replica);
+  await page.click('Revisar para confirmar');
+  for(let i=0;i<2;i++){
+    assert.equal(saved.get(key+'.pending'),cart.cartId);
+    assert(!page.button('Confirmar pedido'));await page.click('Verificar envío anterior');
+  }
+  assert(page.calls.every(call=>!('accepted' in call)&&!('proof' in call)&&call.url.endsWith('/revisar')));
+  assert.match(page.text(),/Pedido recibido · Nº 168/);
+});
+
+test('Réplica web · rechazo por precio, vencimiento y stock sin perder la selección original',async()=>{
+  const saved=store(),page=await screen('web',[quote,changedPrice,{...quote,expires:1},updated,{status:409,code:'STOCK'}],saved,replica);
+  await page.click('Revisar para confirmar');await page.click('Confirmar pedido');
+  assert(!saved.has(key+'.pending'));assert(page.props().some(p=>p.cents===215&&p.prefix==='Nuevo precio por unidad '));
+  await page.click('Revisar precios actualizados');
+  assert.match(page.text(),/revisión venció/);assert(!page.button('Confirmar pedido'));
+  await page.click('Revisar para confirmar');await page.click('Confirmar pedido');
+  assert.match(page.text(),/Cambió la disponibilidad/);assert(!page.button('Confirmar pedido'));
+  assert.deepEqual(JSON.parse(saved.get(key)),cart);assert(!saved.has(key+'.pending'));
+});
+
+test('Réplica WhatsApp · open carga sin cotizar, confirm exige aceptación y sólo recover recupera después de la pérdida',async()=>{
+  const storage=new Map();
+  const page=await screen('wa',[{status:401},draft,quote,pending,quote],storage,replica);
+  await page.signIn();
+  assert.deepEqual(page.calls.map(c=>c.action),['open','open']);
+  assert(!page.button('Sumar '+items[0].sku));
+  await page.click('Revisar pedido');
+  await Promise.all([page.click('Confirmar pedido'),page.click('Confirmar pedido')]);
+  assert.deepEqual(page.calls.at(-1),{url:'/api/invitado/seleccion',action:'confirm',ref,version:draft.version,
+    proof:quote.proof,expires:quote.expires,accepted:true});
+  await page.click('Comprobar mi pedido');
+  assert(!page.button('Revisar pedido')&&!page.button('Confirmar pedido'));
+  const back=await screen('wa',[{...draft,recoveryRequired:true},draft,{orderId:168},ack],storage,replica);
+  assert.equal(back.calls.length,1);
+  for(let i=0;i<3;i++){
+    assert(!back.button('Revisar pedido')&&!back.button('Confirmar pedido'));
+    await back.click('Comprobar mi pedido');
+  }
+  assert.match(back.text(),/Pedido recibido · Nº 168/);
+  const calls=[...page.calls,...back.calls];
+  assert.deepEqual(calls.map(c=>c.action),['open','open','review','confirm','recover','open','recover','recover','recover']);
+  for(const call of calls.filter(c=>c.action==='recover'))
+    assert.deepEqual(call,{url:'/api/invitado/seleccion',action:'recover',ref,version:draft.version});
+  assert.equal(storage.size,0);
+});
+
+test('Réplica WhatsApp · precio o cantidad discrepante exige nueva selección y la cotización vencida no habilita el envío',async()=>{
+  const stock={...changedPrice,differences:[{sku:items[0].sku,kind:'stock',offered:2}]};
+  const page=await screen('wa',[draft,changedPrice,stock,{...quote,expires:1}],new Map(),replica);
+  await page.click('Revisar pedido');
+  assert(!page.button('Aceptar precio de '+items[0].sku));assert(!page.button('Guardar cambios'));
+  assert.match(page.text(),/Consultanos por WhatsApp/);
+  await page.click('Revisar pedido');
+  assert(!page.button('Aplicar cantidades disponibles'));assert.match(page.text(),/hasta 2 unidades/);
+  await page.click('Revisar pedido');
+  assert(!page.button('Confirmar pedido'));assert.match(page.text(),/revisión venció/);
+  assert(page.calls.every(c=>['open','review'].includes(c.action)&&!('accepted' in c)));
+});
+
+test('Réplica WhatsApp · una selección de invitado conserva la edición independiente',async()=>{
+  const anonymous={...draft,digital:true,account:false},config={...replica,NEXT_PUBLIC_GUEST_PENDING_V158:'1'};
+  const page=await screen('wa',[anonymous],new Map(),config,'',false);
+  assert(page.button('Comprar como invitado'));await page.click('Sumar '+items[0].sku);
+  assert(page.button('Guardar cambios'));assert(!page.button('Confirmar pedido'));
+  assert.deepEqual(page.calls.map(c=>c.action),['open']);
+  const signed=await screen('wa',[anonymous],new Map(),config);
+  assert(!signed.button('Comprar como invitado')&&!signed.button('Solicitar alta'));
+  assert.match(signed.text(),/enlace asociado a tu cuenta/);
 });

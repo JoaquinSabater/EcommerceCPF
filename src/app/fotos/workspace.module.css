@@ -1,0 +1,86 @@
+.shell {
+  --navy: #142941;
+  --ink: #506276;
+  --line: #dbe2e9;
+  min-height: 100dvh;
+  color: var(--navy);
+  background: #f4f6f8;
+  font: 16px/1.45 Arial, sans-serif;
+  overflow-wrap: anywhere;
+}
+.header { background: white; border-bottom: 1px solid var(--line) }
+.top, .workspace { width: min(760px, calc(100% - 32px)); margin-inline: auto }
+.top, .brand, .primary, .link, .search, .search label, .results button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.top { justify-content: space-between; flex-wrap: wrap; padding-block: 12px; min-height: 70px }
+.brand { gap: 7px; font-size: 24px; letter-spacing: -1.25px; font-weight: 800 }
+.brand img { width: 32px; height: 32px; object-fit: contain }
+.workspace { padding: clamp(26px, 6vw, 52px) 0 45px }
+.access {
+  width: min(422px, calc(100% - 32px));
+  margin: clamp(24px, 8vh, 88px) auto;
+  padding: clamp(20px, 5vw, 32px);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: white;
+  box-shadow: 0 6px 24px #12223d08;
+}
+.workspace > h1, .access > h1 { margin: 0 0 6px; font-size: clamp(26px, 4vw, 32px); font-weight: 700; line-height: 1.2; letter-spacing: -.8px }
+.workspace > p, .access > p { margin: 0 0 16px; color: var(--ink) }
+.workspace > p[role=status] { font-size: 14px }
+.form { display: grid; gap: 16px; margin-top: 26px }
+.form label { display: grid; gap: 6px; font-size: 14px; font-weight: bold }
+.form label span { color: var(--ink); font-size: 13px; font-weight: normal }
+.form input, .search label {
+  background: white;
+  padding: 10px 14px;
+  font: 16px/1.4 Arial, sans-serif;
+  color: var(--navy);
+  border-radius: 10px;
+  border: 1px solid #aebccc;
+  min-height: 48px;
+  min-width: 0;
+  width: 100%;
+}
+.search { margin-block: 24px }
+.search input { min-width: 0; width: 100%; outline: none }
+.search svg, .results svg { color: var(--ink); flex: none }
+.primary, .link, .results button { min-height: 44px; font-size: 15px; font-weight: bold; cursor: pointer }
+.primary, .link { justify-content: center; border-radius: 10px }
+.primary { min-height: 48px; padding: 10px 20px; color: white; background: var(--navy) }
+.link { color: #205179; gap: 6px; font-size: 14px }
+.primary:disabled, .link:disabled { opacity: .68; cursor: wait }
+.primary:hover:enabled { background: #294769 }
+.link:hover:enabled { text-decoration: underline }
+.primary:focus-visible, .link:focus-visible, .results button:focus-visible, .form input:focus-visible, .search label:focus-within {
+  outline: 3px solid #2d70a7;
+  outline-offset: 2px;
+}
+.form .error, .workspace > .error { color: #8e2e13; background: #fff1e9; padding: 12px; border-radius: 10px; font-size: 14px }
+.results { display: grid; gap: 8px; list-style: none; padding: 0 }
+.results button {
+  gap: 14px;
+  text-align: left;
+  width: 100%;
+  padding: 14px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: white;
+  font-size: 16px;
+}
+.results button:hover { border-color: #aebccc }
+.results button span { flex: 1; min-width: 0 }
+.results button small { display: block; color: var(--ink); font-weight: 400 }
+@media(max-width: 480px) {
+  .brand { font-size: 19px; gap: 4px }
+  .brand img { width: 24px; height: 24px }
+  .top { gap: 4px; padding-block: 6px; min-height: 58px }
+  .search { gap: 6px }
+  .search label { padding-inline: 10px; gap: 6px }
+  .search .primary { padding-inline: 12px }
+  .top .link { font-size: 13px }
+  .results button { padding-inline: 12px; gap: 10px }
+}

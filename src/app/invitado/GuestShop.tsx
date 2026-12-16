@@ -2,7 +2,7 @@
 import {PackPrice,Price,RateNotice} from './GuestMoney';
 import GuestCheckout from './GuestCheckout';
 import {useGuestAccount} from './GuestAccount';
-import {completeReview,erpEnabled,needsStatus,pendingMessage,stockMessage,unavailableMessage,usedMessage} from './accountRecovery168';
+import {completeReview,erpEnabled,hasReceipt,needsStatus,pendingMessage,replicaEnabled,stockMessage,unavailableMessage,usedMessage} from './accountRecovery168';
 import {bridgeEnabled,bridgeRecovery,bridgeRequest,bridgeConfirmRejected,pendingNotice,pendingRequest,type Progress} from './pendingRequest';
 import {useState,useMemo,useEffect,useRef} from 'react';
 import {Check,ChevronRight,Expand,LayoutGrid,List,LockKeyhole,Minus,Package,Plus,Search,ShoppingBag,Trash2,X} from 'lucide-react';
@@ -97,6 +97,7 @@ const errors:Record<string,string>={
 export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestProduct[];smart?:boolean;compare?:boolean}){
   const key=demo?'cpf.demo.v1':'cpf.invitado.v1';
   const viaErp=!demo&&erpEnabled();
+  const replica=!demo&&replicaEnabled();
   const guestMode=!demo&&process.env.NEXT_PUBLIC_GUEST_PENDING_V158==='1';
   const [guestForm,checkout]=useState(false);
   const [guestOrder,markGuest]=useState(false);
@@ -136,6 +137,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     if(bridgeBlocked)return;
     preview(null);say('');report([]);
     if(!signed){done(null);setStage(undefined);open(false);return}
+    if(replica&&recheck){open(true);say(pendingMessage);return}
     if(resume){
       checkout(false);open(true);
       try{sessionStorage.removeItem(recovery)}catch{/* La selección se conserva en esta pestaña. */}
@@ -186,12 +188,12 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         setRecheck(true);open(true);
         say(viaErp?pendingMessage:'El envío anterior quedó sin respuesta. Verificá el estado antes de editar o confirmar.');
       }
-      if(pending.kind==='none'&&saved && new URLSearchParams(location.search).get('revisar')==='1') startReview.current=true;
+      if(pending.kind==='none'&&saved&&!(replica&&pendingAccount)&&new URLSearchParams(location.search).get('revisar')==='1') startReview.current=true;
     }catch{if(pendingAccount)cannotRecover();else store(fresh());storage(false)}
     function returned(event:PageTransitionEvent){if(event.persisted) location.reload()}
     window.addEventListener('pageshow',returned);
     return ()=>window.removeEventListener('pageshow',returned);
-  },[key,guestMode,recovery,bridge,viaErp]);
+  },[key,guestMode,recovery,bridge,viaErp,replica]);
   const advanced=smart&&!demo;
   const quickEnabled=advanced&&process.env.NEXT_PUBLIC_GUEST_QUICK_V160==='1';
   const [fast,setFast]=useState(false);
@@ -295,6 +297,10 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     }
     const confirm=action==='confirmar';
     if(confirm && (recheck || !review || !review.canConfirm || review.totalCents<review.minimumCents))return;
+    if(replica&&confirm&&review){
+      if(review.expires<=Date.now()){preview(null);say(errors.EXPIRED);return}
+      if(!account.active){preview(null);account.enter();return}
+    }
     const cartId=cart.cartId;
     function requireStatus(message=pendingMessage){
       hold(false);setRecheck(true);preview(null);say(message);
@@ -314,7 +320,8 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
       // El precio del catálogo podría seguir desactualizado. El servidor firma la nueva revisión.
       const previous=compare&&advanced&&!confirm&&!recheck&&!uncertain&&priced&&!renewPrices
         ?{previousCents:lines.map(l=>byCode.get(l.sku)!.cents)}:{};
-      const body={cartId:cart.cartId,items:lines,...previous,...(confirm&&review?{proof:review.proof,expires:review.expires}:{})};
+      const body={cartId:cart.cartId,items:lines,...previous,...(replica&&recheck?{action:'recover'}:{}),
+        ...(confirm&&review?{proof:review.proof,expires:review.expires,...(replica?{accepted:true}:{})}:{})};
       if(confirm) {
         try{
           if(viaErp){
@@ -350,13 +357,17 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         location.assign('/?desde=invitado');return;
       }
       const data=await res.json();
+      if(replica&&recheck&&(!res.ok||!hasReceipt(data))){
+        requireStatus(data?.code==='USED'?usedMessage:pendingMessage);return;
+      }
       if(!res.ok){
         if(viaErp&&needsStatus(res.status,data.code,confirm)){
           requireStatus(data.code==='USED'?usedMessage:pendingMessage);return;
         }
         if(viaErp&&recheck&&data.code==='ERP_UNAVAILABLE'){say(pendingMessage);return}
         if(res.status>=500 && confirm)throw Error();
-        if(compare&&!confirm&&!recheck&&!uncertain&&data.code==='DIFFERENCES'&&Array.isArray(data.differences)){
+        if((compare&&!confirm||replica)&&!recheck&&!uncertain&&data.code==='DIFFERENCES'&&Array.isArray(data.differences)){
+          if(confirm)sessionStorage.removeItem(key+'.pending');
           preview(null);report(data.differences);
           if(viaErp&&data.differences.length&&data.differences.every((d:GuestDifference)=>
             d.kind==='price'&&Number.isSafeInteger(d.unitCents)&&Number(d.unitCents)>0&&lines.some(line=>line.sku===d.sku))){
@@ -386,6 +397,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         try{sessionStorage.removeItem(key+'.pending')}catch{/* El acuse sigue en el servidor. */}
       } else{
         if(viaErp&&!completeReview(data,lines))throw Error();
+        if(replica&&data.expires<=Date.now()){preview(null);say(errors.EXPIRED);return}
         if(recheck){setRecheck(false);sessionStorage.removeItem(key+'.pending')}
         preview(data);
         if(data.lines.some((l:Review['lines'][number])=>byCode.has(l.sku)&&l.description!==byCode.get(l.sku)?.description))

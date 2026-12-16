@@ -5,11 +5,20 @@ import {exchange168,type Request168} from './erpTransport168';
 import type {Policy as CartPolicy} from './guestOrder';
 type Policy=CartPolicy&{beforeConfirm?:()=>Promise<void>};
 
-type Difference={sku:string;kind:'price';unitCents:number};
+type Difference=import('./guestDifferences').GuestDifference;
 export class ErpIssue extends Error{
   constructor(readonly code:string,readonly status:number,readonly differences?:Difference[]){super(code)}
 }
+export function replicaMode(){
+  const pair=[process.env.GUEST_REPLICA_V1610,process.env.NEXT_PUBLIC_GUEST_REPLICA_V1610];
+  if(pair.every(v=>v===undefined||v==='0'))return false;
+  if(pair.some(v=>v!=='1')||process.env.GUEST_ERP_V168!=='1'||process.env.NEXT_PUBLIC_GUEST_ERP_V168!=='1'||
+     process.env.GUEST_ACCOUNT_V165!=='1'||process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165!=='1')
+    throw new ErpIssue('ERP_UNAVAILABLE',503);
+  return true;
+}
 export function erpMode(){
+  if(replicaMode())return true;
   const flags=[process.env.GUEST_ERP_V168,process.env.NEXT_PUBLIC_GUEST_ERP_V168];
   if(flags.every(v=>v===undefined||v==='0'))return false;
   if(flags.some(v=>v!=='1')||process.env.GUEST_ACCOUNT_V165!=='1'||process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165!=='1')
@@ -33,7 +42,7 @@ const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest(
 const invalid=():never=>{throw new ErpIssue('INVALID',400)};
 const failed=(action:Op):never=>{throw new ErpIssue(action==='confirm'?'ERP_PENDING':'ERP_UNAVAILABLE',503)};
 
-function context(input:Input){
+export function context(input:Input){
   const {customerId,channel,cartId,link}=input;
   if(!positive(customerId)||!ref(cartId)||!['web','whatsapp'].includes(channel)||
     !Array.isArray(input.items)||input.items.length===0||input.items.length>250)return invalid();
@@ -74,7 +83,7 @@ function label(v:unknown,required=false){
   if(typeof v!=='string'||v.length>500||(required&&!v.trim()))return failed('review');
   return v;
 }
-function prices(v:Record<string,unknown>,items:Item[],policy:Policy){
+export function prices(v:Record<string,unknown>,items:Item[],policy:Policy){
   const raw=v.lines;
   if(v.currency!=='USD'||v.allowed!==true||(v.purchase!=='first'&&v.purchase!=='repeat')||
     typeof v.revision!=='string'||!/^[A-Za-z0-9._:-]{1,160}$/.test(v.revision)||
@@ -97,7 +106,7 @@ export function erpAccount(input:Input&{action:'status'},policy:Policy):Promise<
 export function erpAccount(input:Input&{action:'review'},policy:Policy):Promise<Quote|Prior>;
 export function erpAccount(input:Input&{action:'confirm'},policy:Policy):Promise<{orderId:number;repeated:boolean}>;
 export async function erpAccount(input:Input&{action:Op},policy:Policy){
-  if(!erpMode()||policy.first!==20000||policy.repeat!==0||policy.key.length<32)return failed('review');
+  if(replicaMode()||!erpMode()||policy.first!==20000||policy.repeat!==0||policy.key.length<32)return failed('review');
   const {action,previousCents}=input;
   if(!['status','review','confirm'].includes(action))return invalid();
   const {base,items}=context(input);

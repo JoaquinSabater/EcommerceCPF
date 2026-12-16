@@ -17,6 +17,9 @@ export type State={
   // 1.6.8 · El origen de autoridad sobrevive a la renovación del enlace.
   // El cerrojo sólo afecta la edición. El acuse se consulta siempre en el ERP.
   erp168?:true;
+  // La selección de una réplica tiene una referencia y versión enlazadas
+  // en el ERP. Desactivar el modo nunca la migra al contrato anterior.
+  replica1610?:true;
   sendingUntil?:number;
   otp?:{digest:string;until:number;attempts:number};revoked?:boolean;
 };
@@ -82,11 +85,14 @@ export async function findDraft(cx:ReadDB,field:'serie'|'enlace',value:string):P
   check(ref32(serie)&&ref32(titular)&&ref64(enlace)&&ref32(state.intent)&&valid(state.version)&&valid(state.revision),'CHECK',409);
   if(state.existingFrom!==undefined)check(valid(state.existingFrom)&&valid(state.accountId)&&!state.arm&&!state.pendingId&&!state.signup,'CHECK',409);
   if(state.erp168!==undefined)check(state.erp168===true&&valid(state.accountId)&&!state.arm&&!state.pendingId,'CHECK',409);
+  if(state.replica1610!==undefined)check(state.replica1610===true&&state.erp168&&state.sendingUntil===undefined&&
+    !state.existingFrom&&!state.signup&&!state.edited&&!state.otp&&state.generation===1,'CHECK',409);
   if(state.sendingUntil!==undefined)check(state.erp168&&valid(state.sendingUntil),'CHECK',409);
   if(state.pendingId!==undefined)check(valid(state.pendingId)&&state.arm&&state.accountId===null&&state.signup,'CHECK',409);
   if(state.arm!==undefined)check(state.arm&&valid(state.arm.prospectId)&&
     (state.accountId===null?state.arm.authId===undefined:valid(state.arm.authId)),'CHECK',409);
   state.items=parseItems(state.items,250);
+  if(state.replica1610)check(state.issued===sha(JSON.stringify({items:state.items,accountId:state.accountId})),'CHECK',409);
   return {serie,titular,enlace,state};
 }
 export async function persist(cx:ReadDB,d:Draft,insert=false){

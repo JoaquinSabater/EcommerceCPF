@@ -4,7 +4,7 @@ import {verifyAuth,isAdmin} from './auth';
 import {accountEnabled,activeAccount} from './guestSession';
 import {reviewGuest,confirmGuest,GuestIssue} from './guestOrder';
 import {db} from '@/data/mysql';
-import {erpAccount,erpMode,ErpIssue} from './erp168';
+import {erpAccount,erpMode,ErpIssue,replicaMode} from './erp168';
 import {guestDifferences} from './guestDifferences';
 
 const response=(status:number,data:unknown)=>Response.json(data,{status,headers:{
@@ -55,15 +55,25 @@ export async function handleGuest(req:NextRequest,checkout:boolean){
     if(policy.first!==20000 || policy.repeat!==0) throw new GuestIssue('CHECK');
     if(viaErp){
       if(!account)return response(403,{code:'ACCOUNT'});
+      const replica=replicaMode();
       const fields=checkout?['cartId','items','proof','expires']:['cartId','items','previousCents'];
+      if(replica)fields.push(checkout?'accepted':'action');
       if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!fields.includes(k))||
-         !fields.every(k=>k==='previousCents'||Object.hasOwn(body,k)))throw new GuestIssue('INVALID');
+         !fields.every(k=>k==='previousCents'||k==='action'||Object.hasOwn(body,k)))throw new GuestIssue('INVALID');
       const input={channel:'web' as const,customerId:account.id,cartId:body.cartId,items:body.items};
-      if(checkout){
-        const beforeConfirm=async()=>{
+      const beforeConfirm=async()=>{
           const live=await activeAccount(db,req,key);
           if(!live||live.id!==account.id||live.account!==account.account)throw new ErpIssue('ACCOUNT',403);
-        };
+      };
+      if(replica){
+        if(checkout?body.accepted!==true:('action' in body&&(body.action!=='recover'||'previousCents' in body)))
+          throw new GuestIssue('INVALID');
+        const {replicaAccount}=await import('./erpReplica1610');
+        const operation=checkout?{...input,action:'confirm' as const,accepted:true,proof:body.proof,expires:body.expires}:
+          {...input,action:body.action==='recover'?'recover' as const:'review' as const,previousCents:body.previousCents};
+        return response(200,await replicaAccount(operation,{...policy,beforeConfirm,req}));
+      }
+      if(checkout){
         return response(200,await erpAccount({...input,action:'confirm',proof:body.proof,expires:body.expires},{...policy,beforeConfirm}));
       }
       const result=await erpAccount({...input,action:'review',previousCents:body.previousCents},policy);

@@ -20,7 +20,10 @@ function lab(){
     NEXT_PUBLIC_GUEST_CART:'1',GUEST_CART_ENABLED:'1',GUEST_WHATSAPP_V155:'1',
     GUEST_CART_ORIGIN:origin,GUEST_CART_CHECKOUT:'1',GUEST_ARM_V156:'1',GUEST_FIRST_MIN_CENTS:'20000',
     GUEST_REPEAT_MIN_CENTS:'0',GUEST_ARM_SECRET:random(),JWT_SECRET:random()};
-  const api={set mode(on){env.GUEST_ERP_V168=env.NEXT_PUBLIC_GUEST_ERP_V168=on?'1':'0'},account:customerId,match:true,calls:[],callsCRM:0,orderId:null,writes:[],inTx:0};
+  const api={set mode(on){env.GUEST_ERP_V168=env.NEXT_PUBLIC_GUEST_ERP_V168=on?'1':'0'},
+    set replica(on){env.GUEST_REPLICA_V1610=env.NEXT_PUBLIC_GUEST_REPLICA_V1610=on?'1':'0'},
+    set bridge(on){env.NEXT_PUBLIC_GUEST_BRIDGE_V167=on?'1':'0'},guests:[],stock:[],
+    account:customerId,auth:97,match:true,calls:[],callsCRM:0,orderId:null,writes:[],inTx:0};
   const db={getConnection:async()=>({
     async beginTransaction(){api.inTx++},async commit(){},async rollback(){},release(){api.inTx--},
     async execute(sql,args){
@@ -52,12 +55,45 @@ function lab(){
     './armMode':{armSeller:()=>901,accountReceipts:()=>true,conflictingLedger:async()=>false},
     './guestCatalog':{requireGuestLab:async()=>{},isGuestSku:sku=>/^PROTEC\d+$/.test(sku),activeList:unavailable},
     './guestSession':{accountEnabled:()=>true,cookie165:'sesion',activeAccount:async()=>api.account?
-      {id:api.account,doc:syntheticDocument}:null,accountRow:async()=>api.account?{id:api.account}:null},
+      {id:api.account,account:api.auth,doc:syntheticDocument}:null,accountRow:async()=>api.account?{id:api.account}:null},
     './guestOrder':{reviewGuest:unavailable,confirmGuest:unavailable},
     './guestDifferences':{guestDifferences:unavailable,guestAdditional:unavailable},
-    './guestPending':{},'./stockFlow':{},'./guestStock':{},'./cartStore':{},
+    './guestPending':{requirePending(){},async pendingCheckout(cx,key,v,b){
+      api.guests.push([v.draft?'whatsapp':'web',b.action]);
+      return b.action==='guestConfirm'?{orderId:1510}:{};
+    }},
+    './stockFlow':{flowEnabled:()=>true,demandKey:()=>random(),
+      async stockFlow(cx,key,v,b){api.stock.push(b.action);return {items:v.items}}},
+    './guestStock':{acceptStock:async()=>{}},'./cartStore':{},
     './rate-limit':{getRateLimiter:()=>({check:()=>({allowed:true})})},
     './armOpportunity':{opportunityStatus:async()=>null},
+    // En estos casos se comprueba la frontera de selección. El contrato de
+    // transporte y el registro de intentos tienen ensayos independientes.
+    './erpReplica1610':{
+      async replicaStatus(input,policy){
+        assert.equal(api.inTx,0);
+        assert(policy.req.cookies.has('sesion'));
+        assert.equal(input.link.ref,api.ref);
+        return api.localStatus??{recoveryRequired:false};
+      },
+      async replicaAccount(input,policy){
+        assert.equal(api.inTx,0);
+        assert(policy.req.cookies.has('sesion'));
+        assert.equal(input.channel,'whatsapp');
+        assert.equal(input.customerId,customerId);
+        assert.equal(input.cartId,api.draft.state.intent);
+        assert.deepEqual(input.items,items);
+        assert.deepEqual(input.link,{series,version:1,ref:api.ref});
+        if(input.action==='confirm'){
+          assert.equal(input.accepted,true);
+          await api.before?.();
+          await policy.beforeConfirm();
+        }else assert.deepEqual(input.previousCents,finalItems.map(i=>i.unitCents));
+        api.calls.push(input);
+        if(input.action==='review')return {proof:random()+random(),expires:Date.now()+300000};
+        return {orderId:1610,recovered:input.action==='recover'};
+      }
+    },
     './erpTransport168':{exchange168:async(input)=>{
       assert.equal(api.inTx,0,'El conector no debe retener una transacción local');
       assert.equal(input.customerId,customerId);assert.equal(input.channel,'whatsapp');
@@ -103,9 +139,12 @@ function lab(){
     const data=await res.json();
     assert.equal(res.status,status,JSON.stringify(data));
     if(res.cookies.has('__Secure-cpf-selection'))api.cookie=(api.cookie===''?'':'sesion=prueba; ')+res.headers.get('set-cookie').split(';')[0];
+    if(res.cookies.has('__Secure-cpf-web-guest'))api.cookie=res.headers.get('set-cookie').split(';')[0];
     return data;
   }
   api.arm=(action,fields={},status=200)=>call(true,{...capture,action,...fields},status);
+  const cartId=random();
+  api.web=(action,fields={},status=200)=>call(false,{source:'web',action,cartId,items,...fields},status);
   api.shop=(action,fields={},status=200)=>call(false,{ref:api.ref,action,...fields},status);
   api.issue=async()=>{
     const ticket=await api.arm('issue',{accountId:customerId,items:finalItems});
@@ -288,3 +327,108 @@ test('ERP_PENDING y timeout conservan 30 segundos de protección aunque el ERP d
     assert.equal(t.calls.filter(c=>c.action==='confirm').length,1);
   }
 });
+
+test('Réplica WA · emisión y apertura sin cotizar, aceptación explícita y copia inmutable',async()=>{
+  const t=lab();t.replica=true;await t.issue();
+  const ref=t.ref;
+  await t.issue();
+  assert.equal(t.ref,ref);
+  assert.equal(t.draft.state.replica1610,true);
+  assert.equal((await t.shop('open')).items.length,20);
+  assert.equal((await t.arm('status',{},409)).code,'ERP_PENDING');
+  assert.equal(t.calls.length,0);
+  const {proof,expires}=await t.shop('review',{version:1});
+  const send={version:1,proof,expires};
+  await t.shop('confirm',send,400);
+  await t.shop('confirm',{...send,accepted:false},400);
+  await t.shop('confirm',{...send,accepted:true,customerId},400);
+  await t.shop('review',{version:1,items},400);
+  await t.shop('save',{version:1,items},409);
+  await t.arm('issue',{revision:2,accountId:customerId,items:finalItems},409);
+  await t.arm('renew',{generation:1},409);
+  await t.shop('confirm',{...send,accepted:true,version:2},409);
+  assert.equal((await t.shop('confirm',{...send,accepted:true})).orderId,1610);
+  assert.deepEqual(t.calls.map(c=>c.action),['review','confirm']);
+  assert.equal(t.calls[1].proof,proof);assert.equal(t.calls[1].expires,expires);
+  assert.equal(t.writes.length,1);
+});
+
+test('Réplica WA · al volver sólo muestra el bloqueo, recupera expresamente la misma selección',async()=>{
+  const t=lab();t.replica=true;await t.issue();
+  t.localStatus={recoveryRequired:true};
+  assert.equal((await t.shop('open')).recoveryRequired,true);
+  await t.shop('recover',{version:1,items},400);
+  await t.shop('recover',{version:2},409);
+  assert.equal(t.calls.length,0);
+  assert.deepEqual(await t.shop('recover',{version:1}),{orderId:1610,recovered:true});
+  t.localStatus={orderId:1610,recoveryRequired:false};
+  assert.equal((await t.shop('open')).orderId,1610);
+  assert.deepEqual(t.calls.map(c=>c.action),['recover']);
+});
+
+test('Réplica WA · el código local no habilita cuentas ni sustituye la sesión revocable',async()=>{
+  const t=lab();t.replica=true;await t.issue();t.cookie='';
+  await t.shop('open',{},401);
+  await t.shop('login',{cuil:syntheticDocument,password:random()},401);
+  t.cookie='sesion=prueba';t.account=99;
+  await t.shop('review',{version:1},404);
+  t.account=customerId;t.prospect();
+  const {code}=await t.arm('code');
+  await t.shop('verify',{code});
+  await t.shop('useAccount',{version:1},409);
+  assert.equal(t.draft.state.accountId,null);
+  assert.equal(t.calls.length,0);
+});
+
+test('Réplica WA · rechaza referencias y artículos que ya no corresponden a la emisión',async()=>{
+  const t=lab();t.replica=true;await t.issue();
+  t.draft.state.items[0].cantidad++;
+  assert.equal((await t.shop('review',{version:1},409)).code,'CHECK');
+  t.draft.state.items[0].cantidad--;
+  t.draft.titular=random();
+  assert.equal((await t.shop('review',{version:1},404)).code,'GONE');
+  assert.equal(t.calls.length,0);
+});
+
+test('Réplica WA · conserva la autoridad al cambiar de modo y veta revocaciones durante el cierre',async()=>{
+  for(const change of ['sesion','enlace']){
+    const t=lab();t.replica=true;await t.issue();
+    t.replica=false;
+    await t.shop('open',{},409);
+    await t.arm('issue',{accountId:customerId,items:finalItems},409);
+    t.replica=true;
+    const ticket=await t.shop('review',{version:1});
+    t.before=async()=>{if(change==='enlace')await t.arm('revoke');else t.auth++};
+    await t.shop('confirm',{...ticket,version:1,accepted:true},change==='sesion'?403:409);
+    assert.deepEqual(t.calls.map(c=>c.action),['review']);
+  }
+  const old=lab();await old.issue();old.replica=true;
+  await old.shop('open',{},409);
+  delete old.draft.state.erp168;
+  await old.shop('review',{version:1},409);
+});
+
+for(const [name,bridge,replica] of [['puente 167',true,false],['réplica 1610',false,true],['ambos',true,true]]){
+  test('Alta web con '+name+' · bloqueo de pedidos locales aun con sesión anterior, stock y WhatsApp disponibles',async()=>{
+    const t=lab();t.cookie='';
+    const profile={business:'Ensayo'},confirmation={profile,proof:random()+random(),expires:Date.now()+60000,accepted:true};
+    // Una pestaña tenía una sesión y solicitó revisar antes de activar el ERP.
+    await t.web('guestReview',{profile});
+    assert.match(t.cookie,/^__Secure-cpf-web-guest=/);
+    t.bridge=bridge;t.replica=replica;
+    for(const [action,body] of [['guestReview',{profile}],['guestConfirm',confirmation],['guestStatus',{}]]){
+      assert.equal((await t.web(action,body,404)).code,'OFF');
+    }
+    assert.deepEqual(t.guests,[['web','guestReview']]);
+    await t.web('stockReview');
+    await t.web('stockApply',{proof:random()+random(),expires:confirmation.expires,quantities:[],extra:''});
+    assert.deepEqual(t.stock,['stockReview','stockApply']);
+    assert.equal(t.writes.length,0);
+    t.cookie='';t.prospect();
+    const {code}=await t.arm('code');
+    await t.shop('verify',{code});
+    await t.shop('guestReview',{version:1,profile});
+    assert.equal((await t.shop('guestConfirm',{version:1,...confirmation})).orderId,1510);
+    assert.deepEqual(t.guests,[['web','guestReview'],['whatsapp','guestReview'],['whatsapp','guestConfirm']]);
+  });
+}
