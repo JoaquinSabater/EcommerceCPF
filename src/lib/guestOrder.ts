@@ -5,7 +5,7 @@ import {createCartReader} from './cartStore';
 import {resolveCartDraft} from './resolveCartDraft';
 import {activeList,guestIdentity,isGuestSku,requireGuestLab} from './guestCatalog';
 import {crearPedidoPreliminar} from '@/data/data';
-import {armSeller,verifiedArmSeller} from './armMode';
+import {armSeller,verifiedArmSeller,accountReceipts,checkAccountSeller,conflictingLedger} from './armMode';
 import {queueAccountNotices} from './guestAccountNotices';
 
 type Selection = {cartId:string; items:{sku:string;cantidad:number}[]};
@@ -86,7 +86,7 @@ export async function requireArmFirst(db:ReadDB,id:number,arm:ArmFirst,lock=fals
      !valid(vence)||vence<=Date.now()||!valid(revision)||!valid(auth_id)||
      typeof row.referencia!=='string'||!/^[a-zA-Z0-9_-]{8,64}$/.test(row.referencia)) throw new GuestIssue('ACCOUNT');
   return {vence,revision,referencia:row.referencia,auth_id,vendedor_id:seller,recompra_verificada:0,
-    alta_verificada:1,condiciones_verificadas:1} as const;
+    alta_verificada:1,condiciones_verificadas:1,tecnico:0} as const;
 }
 
 async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expires:number,lock=false,arm?:ArmFirst){
@@ -110,13 +110,17 @@ async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expir
   // La aplicación recibe decisiones comerciales ya verificadas en el ERP.
   // La existencia de un remito o de una cuenta no sustituye esas validaciones.
   const [status]=first?[[first]]:await db.execute<RowDataPacket[]>(
-    'SELECT alta_verificada, recompra_verificada, condiciones_verificadas, revision, referencia, vence, auth_id, vendedor_id '+
+    'SELECT alta_verificada, recompra_verificada, condiciones_verificadas, revision, referencia, vence, auth_id, vendedor_id, tecnico '+
     'FROM carrito_invitado_habilitacion WHERE cliente_id=? LIMIT 2'+(lock?' FOR SHARE':''),[id]);
   if(status.length!==1 || status[0].alta_verificada!==1) throw new GuestIssue('ACCOUNT');
   const flags=status[0];
   if(!valid(Number(flags.revision)) || !valid(Number(flags.vence)) || !valid(Number(flags.auth_id)) ||
      (arm?flags.vendedor_id!==armSeller():!valid(Number(flags.vendedor_id))) || typeof flags.referencia!=='string' || flags.referencia.length<8 ||
      flags.condiciones_verificadas!==1 || ![0,1].includes(flags.recompra_verificada)) throw new GuestIssue('CHECK');
+  if(!arm)try{await checkAccountSeller(db,flags)}catch(e){
+    if((e as {code?:string}).code==='ACCOUNT')throw new GuestIssue('ACCOUNT');
+    throw e;
+  }
   const minimumCents=flags.recompra_verificada===1?policy.repeat:policy.first;
   if(!Number.isSafeInteger(minimumCents)||minimumCents<0) throw new GuestIssue('CHECK');
   const lines=[];
@@ -157,16 +161,22 @@ async function quote(db:ReadDB,id:number,selection:Selection,policy:Policy,expir
   // Vincular la conformidad a la decisión y lista exactas, sin exponer datos internos al visitante.
   const binding=[list.tag,identities,flags.revision,flags.referencia,flags.auth_id,flags.vendedor_id,flags.recompra_verificada];
   if(arm) binding.push(flags.vendedor_id===null?'arm/1.5.6':'arm/1.5.7',arm.series,arm.subject);
-  return {lines,totalCents,minimumCents,expires:until,binding};
+  const decision=!arm&&accountReceipts()?{seller:Number(flags.vendedor_id),auth:Number(flags.auth_id),
+    technical:flags.tecnico===1,total:totalCents}:undefined;
+  return {lines,totalCents,minimumCents,expires:until,binding,decision};
 }
 export async function reviewGuest(db:ReadDB,id:number,body:unknown,policy:Policy,arm?:ArmFirst){
   const selection=input(body,false);
   if(!valid(id)) throw new GuestIssue('ACCOUNT');
   await requireGuestLab(db);
   if(!await createCartReader(db).loadAccount(id)) throw new GuestIssue('ACCOUNT');
-  const [prior]=await db.execute<RowDataPacket[]>(
-    'SELECT cliente_id,pedido_id FROM carrito_invitado_acuses WHERE cart_id=UNHEX(?)',[selection.cartId]);
+  if(!arm&&await conflictingLedger(db,selection.cartId))throw new GuestIssue('USED');
+  const existing=!arm&&accountReceipts();
+  const [prior]=await db.execute<RowDataPacket[]>(existing
+    ? 'SELECT cliente_id,pedido_id,LOWER(HEX(seleccion)) AS seleccion FROM carrito_recompra_acuses WHERE cart_id=UNHEX(?)'
+    : 'SELECT cliente_id,pedido_id FROM carrito_invitado_acuses WHERE cart_id=UNHEX(?)',[selection.cartId]);
   if(prior.length){
+    if(existing&&prior[0].seleccion!==selectionHash(id,selection))throw new GuestIssue('USED');
     if(Number(prior[0].cliente_id)!==id||!valid(Number(prior[0].pedido_id)))throw new GuestIssue('USED');
     return {recovered:true,orderId:Number(prior[0].pedido_id)};
   }
@@ -175,6 +185,58 @@ export async function reviewGuest(db:ReadDB,id:number,body:unknown,policy:Policy
   return {lines,totalCents,minimumCents,expires,proof:sign(policy,id,selection.cartId,result).toString('hex')};
 }
 type Guard = (cx:ReadDB)=>Promise<void>;
+type AccountDecision={seller:number;auth:number;technical:boolean;total:number};
+const selectionHash=(id:number,selection:Selection)=>
+  createHash('sha256').update(JSON.stringify([id,selection])).digest('hex');
+
+// Las cuentas existentes no reservan filas en el registro de altas. La misma
+// transacción serializa por cliente y crea un único acuse completo por operación.
+function accountReceipt(id:number,selection:Selection,ticket:Ticket,guard:Guard|undefined,
+  decision:()=>AccountDecision|undefined):DraftReceipt{
+  const digest=createHash('sha256').update(JSON.stringify([id,selection,ticket])).digest('hex');
+  let repeated=false;
+  return {
+    get armTechnical(){return decision()?.technical===true},
+    get repeated(){return repeated},
+    async find(cx){
+      await requireGuestLab(cx);
+      // Tomar el bloqueo exclusivo antes de validar la sesión evita dos ascensos de bloqueo concurrentes.
+      const [clients]=await cx.execute<RowDataPacket[]>(
+        "SELECT id FROM clientes WHERE id=? AND habilitado=1 AND id<>2223 AND COALESCE(razon_social,'')<>'Administrador' FOR UPDATE",[id]);
+      if(clients.length!==1)throw new GuestIssue('ACCOUNT');
+      if(guard)await guard(cx);
+      if(await conflictingLedger(cx,selection.cartId,true))throw new GuestIssue('USED');
+      const [rows]=await cx.execute<RowDataPacket[]>(
+        'SELECT cliente_id,LOWER(HEX(huella)) AS huella,pedido_id FROM carrito_recompra_acuses WHERE cart_id=UNHEX(?) FOR UPDATE',
+        [selection.cartId]);
+      if(!rows.length)return null;
+      const row=rows[0];
+      if(row.huella!==digest||Number(row.cliente_id)!==id||!valid(Number(row.pedido_id)))throw new GuestIssue('USED');
+      repeated=true;
+      return Number(row.pedido_id);
+    },
+    async save(cx,orderId,checked){
+      const verified=decision();
+      if(!verified||!accountReceipts()||!valid(orderId)||orderId>2147483647||checked.length!==selection.items.length)
+        throw new GuestIssue('CHECK');
+      const items=checked.map((line,i)=>{
+        const {sku,cantidad}=selection.items[i],centavos=Math.round(line.precio*100);
+        if(sku!==line.codigo_interno||cantidad!==line.cantidad||!valid(centavos))throw new GuestIssue('CHECK');
+        return {sku,cantidad,centavos};
+      });
+      const totalCentavos=items.reduce((sum,l)=>sum+l.cantidad*l.centavos,0);
+      if(totalCentavos!==verified.total)throw new GuestIssue('CHECK');
+      const [written]=await cx.execute<ResultSetHeader>(
+        'INSERT INTO carrito_recompra_acuses (cart_id,cliente_id,auth_id,vendedor_id,tecnico,huella,seleccion,pedido_id,contenido) '+
+        'VALUES (UNHEX(?),?,?,?,?,UNHEX(?),UNHEX(?),?,?)',
+        [selection.cartId,id,verified.auth,verified.seller,Number(verified.technical),digest,selectionHash(id,selection),
+         orderId,JSON.stringify({pedido:orderId,items,totalCentavos})]);
+      if(written.affectedRows!==1)throw new GuestIssue('CHECK');
+      await queueAccountNotices(cx,orderId,id);
+    }
+  };
+}
+
 function orderReceipt(id:number,selection:Selection,ticket:Ticket,guard?:Guard,arm?:ArmFirst):DraftReceipt {
   const seller=arm?armSeller():null;
   if(seller!==null&&typeof arm?.afterOrder!=='function')throw new GuestIssue('CHECK');
@@ -191,6 +253,7 @@ function orderReceipt(id:number,selection:Selection,ticket:Ticket,guard?:Guard,a
       const [clients]=await cx.execute<RowDataPacket[]>(
         "SELECT id FROM clientes WHERE id=? AND habilitado=1 AND id<>2223 AND COALESCE(razon_social,'')<>'Administrador' FOR UPDATE",[id]);
       if(clients.length!==1) throw new GuestIssue('ACCOUNT');
+      if(!arm&&await conflictingLedger(cx,selection.cartId,true))throw new GuestIssue('USED');
       await cx.execute('INSERT INTO carrito_invitado_acuses (cart_id,cliente_id,huella) VALUES (UNHEX(?),?,UNHEX(?)) ON DUPLICATE KEY UPDATE cart_id=cart_id',[selection.cartId,id,digest]);
       const [rows]=await cx.execute<RowDataPacket[]>(
         'SELECT cliente_id,LOWER(HEX(huella)) AS huella,pedido_id FROM carrito_invitado_acuses WHERE cart_id=UNHEX(?) FOR UPDATE',[selection.cartId]);
@@ -211,9 +274,6 @@ function orderReceipt(id:number,selection:Selection,ticket:Ticket,guard?:Guard,a
         if(proof.length!==1) throw new GuestIssue('CHECK');
         // El mismo PoolConnection que guarda cabecera, detalle y acuse.
         await arm.afterOrder?.(cx as PoolConnection,orderId);
-      }else if(process.env.GUEST_ACCOUNT_V165==='1'){
-        // Sólo cuentas existentes. La primera compra del ARM conserva su circuito de avisos.
-        await queueAccountNotices(cx,orderId,id);
       }
     }
   };
@@ -223,7 +283,10 @@ export async function confirmGuest(id:number,body:unknown,policy:Policy,guard?:G
   const selection=input(body,true);
   const {proof,expires}=body as Ticket;
   if(!valid(id) || typeof proof!=='string' || !/^[0-9a-f]{64}$/.test(proof) || !valid(expires)) throw new GuestIssue('INVALID');
-  const receipt=orderReceipt(id,selection,{proof,expires},guard,arm);
+  let decision:AccountDecision|undefined;
+  const receipt=!arm&&accountReceipts()
+    ? accountReceipt(id,selection,{proof,expires},guard,()=>decision)
+    : orderReceipt(id,selection,{proof,expires},guard,arm);
   const orderId=await crearPedidoPreliminar(id,[],arm?'Primera compra ARM':'Carrito iniciado como invitado',async cx=>{
     if(expires<=Date.now()) throw new GuestIssue('EXPIRED');
     const codes=selection.items.map(x=>x.sku).sort();
@@ -241,6 +304,7 @@ export async function confirmGuest(id:number,body:unknown,policy:Policy,guard?:G
     if(!timingSafeEqual(sign(policy,id,selection.cartId,current),Buffer.from(proof,'hex'))) throw new GuestIssue('CHANGED');
     if(current.totalCents<current.minimumCents) throw new GuestIssue('MINIMUM');
     if(expires<=Date.now()) throw new GuestIssue('EXPIRED');
+    decision=current.decision;
     return current.lines.map(l=>({codigo_interno:l.sku,cantidad:l.cantidad,precio:l.cents/100,sugerencia:''}));
   },receipt);
   return {orderId,repeated:receipt.repeated};

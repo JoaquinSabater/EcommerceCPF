@@ -1,42 +1,57 @@
-// 1.6.5 · Servidor de ensayo. Sin transporte, datos de contacto ni canales implícitos.
+// 1.6.6 · Servidor de ensayo. Sin transporte, datos de contacto ni canales implícitos.
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolConnection,ResultSetHeader,RowDataPacket} from 'mysql2/promise';
 import {requireGuestLab} from './guestCatalog';
+import {verifiedArmSeller,accountEnabled} from './armMode';
 
 type CX=Pick<PoolConnection,'execute'>;
-type Recipient='cliente'|'vendedor';
-type Notice=Readonly<{order:number;role:Recipient;recipientId:number;deliveryId:string;text:string}>;
+// Ventas es una función a resolver por el ERP, nunca el ID del vendedor técnico.
+type Recipient={role:'cliente'|'vendedor';recipientId:number}|{role:'ventas';recipientId:null};
+type Notice=Readonly<{order:number;deliveryId:string;text:string}&Recipient>;
 // El adaptador debe resolver el contacto autorizado en el ERP y validar titularidad
 // antes de aceptar. El mismo deliveryId debe ser idempotente en el canal de prueba.
 type Accept=(notice:Notice)=>Promise<'accepted'|'no_channel'|'unknown'>;
 
 async function owner(cx:CX,order:number,customer:number){
   if(![order,customer].every(x=>Number.isSafeInteger(x)&&x>0))return null;
-  const [rows]=await cx.execute<RowDataPacket[]>(`SELECT p.vendedor_id, ca.id AS auth_id
+  const [rows]=await cx.execute<RowDataPacket[]>(`SELECT p.vendedor_id, ca.id AS auth_id, a.tecnico
     FROM pedido_preliminar p JOIN clientes c ON c.id=p.cliente_id AND c.vendedor_id=p.vendedor_id
     JOIN vendedores v ON v.id=p.vendedor_id
     JOIN clientes_auth ca ON ca.cliente_id=c.id
-    JOIN carrito_invitado_acuses a ON a.pedido_id=p.id AND a.cliente_id=c.id
+    JOIN carrito_recompra_acuses a ON a.pedido_id=p.id AND a.cliente_id=c.id
+      AND a.vendedor_id=v.id AND a.auth_id=ca.id
+    JOIN carrito_invitado_habilitacion h ON h.cliente_id=c.id AND h.vendedor_id=v.id
+      AND h.auth_id=ca.id AND h.tecnico=a.tecnico
     WHERE p.id=? AND c.id=? AND c.habilitado=1 AND c.id<>2223
       AND COALESCE(c.razon_social,'')<>'Administrador' AND p.prospecto_id IS NULL
-      AND NOT EXISTS (SELECT 1 FROM carrito_invitado_tecnico t WHERE t.vendedor_id=v.id)
+      AND h.alta_verificada=1 AND h.condiciones_verificadas=1
+      AND (h.recompra_verificada=1 OR (h.recompra_verificada=0 AND a.tecnico=0))
       AND EXISTS (SELECT 1 FROM pedido_preliminar_detalle d WHERE d.pedido_preliminar_id=p.id)
     LIMIT 2 FOR SHARE`,[order,customer]);
   if(rows.length!==1)return null;
-  const seller=Number(rows[0].vendedor_id),auth=Number(rows[0].auth_id);
-  return [seller,auth].every(x=>Number.isSafeInteger(x)&&x>0)?{seller,auth}:null;
+  const seller=Number(rows[0].vendedor_id),auth=Number(rows[0].auth_id),technical=rows[0].tecnico;
+  if(![seller,auth].every(x=>Number.isSafeInteger(x)&&x>0)||![0,1].includes(technical))return null;
+  if(technical===1){
+    try{
+      if(await verifiedArmSeller(cx)!==seller)return null;
+    }catch(err){
+      if((err as {code?:string})?.code==='ACCOUNT')return null;
+      throw err;
+    }
+  }else if(String(seller)===process.env.GUEST_ARM_SELLER_ID_V157)return null;
+  return {seller,auth,internal:technical===1?'ventas' as const:'vendedor' as const};
 }
 
 // Sólo desde el primer guardado del acuse, antes de COMMIT, en el mismo pedido.
 export async function queueAccountNotices(cx:CX,order:number,customer:number){
-  if(process.env.GUEST_ACCOUNT_V165!=='1')return;
+  if(!accountEnabled())return;
   await requireGuestLab(cx);
   const pair=await owner(cx,order,customer);
   if(!pair)throw Error('No se pudo conciliar el pedido con la cuenta y el vendedor');
   const ids=[order,customer,pair.seller,pair.auth];
   const [result]=await cx.execute<ResultSetHeader>(`INSERT INTO carrito_cuenta_avisos
     (pedido_id,cliente_id,vendedor_id,auth_id,destinatario,entrega)
-    VALUES (?,?,?,?,'cliente',?),(?,?,?,?,'vendedor',?)`,[...ids,randomUUID(),...ids,randomUUID()]);
+    VALUES (?,?,?,?,'cliente',?),(?,?,?,?,?,?)`,[...ids,randomUUID(),...ids,pair.internal,randomUUID()]);
   if(result.affectedRows!==2)throw Error('Registro de avisos incompleto');
 }
 
@@ -46,22 +61,25 @@ async function claim(cx:CX,id:number):Promise<Notice|null>{
   if(!rows.length)return null;
   const row=rows[0],order=Number(row.pedido_id),customer=Number(row.cliente_id);
   const pair=await owner(cx,order,customer);
-  const role:Recipient=row.destinatario;
+  const role:unknown=row.destinatario;
   if(!pair||pair.seller!==Number(row.vendedor_id)||pair.auth!==Number(row.auth_id)||
-     (role!=='cliente'&&role!=='vendedor')){
+     (role!=='cliente'&&role!==pair.internal)){
     await cx.execute("UPDATE carrito_cuenta_avisos SET estado='review',motivo='identidad' WHERE id=?",[id]);
     return null;
   }
   await cx.execute("UPDATE carrito_cuenta_avisos SET estado='sending' WHERE id=?",[id]);
-  const text=role==='cliente'
-    ? `Recibimos tu pedido preliminar N.º ${order}. Queda sujeto a revisión de disponibilidad y condiciones.`
-    : `Ingresó el pedido preliminar N.º ${order} de tu cartera. Revisalo en el ERP.`;
-  return Object.freeze({order,role,recipientId:role==='cliente'?customer:pair.seller,deliveryId:row.entrega,text});
+  const base={order,deliveryId:String(row.entrega)};
+  if(role==='ventas')return Object.freeze({...base,role,recipientId:null,
+    text:`Ingresó la recompra preliminar N.º ${order} de una cuenta con ARM. Revisala en el ERP.`});
+  if(role==='cliente')return Object.freeze({...base,role,recipientId:customer,
+    text:`Recibimos tu pedido preliminar N.º ${order}. Queda sujeto a revisión de disponibilidad y condiciones.`});
+  return Object.freeze({...base,role:'vendedor',recipientId:pair.seller,
+    text:`Ingresó el pedido preliminar N.º ${order} de tu cartera. Revisalo en el ERP.`});
 }
 
 // Prueba manual. No hay tarea programada. Una entrega incierta requiere conciliación.
 export async function dispatchAccountNotice(pool:Pool,id:number,accept:Accept){
-  if(process.env.GUEST_ACCOUNT_V165!=='1'||!Number.isSafeInteger(id)||id<1)return false;
+  if(!accountEnabled()||!Number.isSafeInteger(id)||id<1)return false;
   const cx=await pool.getConnection();
   let notice:Notice|null;
   try{

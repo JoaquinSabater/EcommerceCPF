@@ -251,7 +251,20 @@ CREATE TRIGGER arm158_preliminar_i BEFORE INSERT ON pedido_preliminar FOR EACH R
 BEGIN
   IF EXISTS(SELECT 1 FROM arm_solicitudes s JOIN clientes c ON c.id=s.cliente_id
      WHERE s.cliente_id=NEW.cliente_id AND c.vendedor_id=s.vendedor_id FOR SHARE) THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Primera compra en curso';
+    -- 1.6.6 · Conservar la solicitud original y exigir su conversión por el ERP.
+    -- La nueva operación debe ser de la misma cuenta, sin prospecto ni cambio de vendedor.
+    IF NEW.prospecto_id IS NOT NULL OR NOT EXISTS (
+      SELECT 1 FROM arm_solicitudes s
+        JOIN arm_pedidos_definitivos f ON f.pedido_id=s.pedido_id AND f.cliente_id=s.cliente_id
+        JOIN arm_resumen_detalle r ON r.pedido_id=s.pedido_id AND r.lineas>0 AND r.lineas=r.convertidas
+        JOIN carrito_invitado_habilitacion h ON h.cliente_id=s.cliente_id AND h.vendedor_id=s.vendedor_id
+        JOIN vendedores v ON v.id=h.vendedor_id AND v.excluir_informes=1
+          AND BINARY CONVERT(v.nombre USING utf8mb4)=BINARY CONVERT('ARM – Captación Digital' USING utf8mb4)
+      WHERE s.cliente_id=NEW.cliente_id AND s.vendedor_id=NEW.vendedor_id
+        AND h.tecnico=1 AND h.recompra_verificada=1 AND h.condiciones_verificadas=1 AND h.alta_verificada=1
+      FOR SHARE) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Primera compra en curso';
+    END IF;
   END IF;
 END$$
 CREATE TRIGGER arm158_preliminar_u BEFORE UPDATE ON pedido_preliminar FOR EACH ROW

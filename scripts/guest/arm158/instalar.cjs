@@ -17,6 +17,7 @@ async function verificar(cx,automatico=false){
     pedido_preliminar_detalle:'id pedido_preliminar_id pedido_id estado_detalle articulo_codigo_interno cantidad_solicitada precio_unitario',
     arm_oportunidades:'canal prospecto_id',arm_cierres:'canal por_detalle',arm_atribucion_primera:'pedido_id',carrito_wa_borradores:'serie',
     arm_pedidos_definitivos:'pedido_id definitivo_id',arm_resumen_detalle:'lineas convertidas documentos',
+    carrito_invitado_habilitacion:'cliente_id vendedor_id tecnico alta_verificada condiciones_verificadas recompra_verificada',
     carrito_invitado_acuses:'huella'})){
     for(const name of names.split(' '))assert(has(table,name),'Falta '+table+'.'+name);
   }

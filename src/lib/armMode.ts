@@ -24,3 +24,29 @@ export async function verifiedArmSeller(db:DB):Promise<number|null>{
   if(rows.length!==1||Number(rows[0].vendedor_id)!==seller)reject();
   return seller;
 }
+
+// La opción de cuentas se habilita en los dos extremos o queda cerrada.
+export const accountEnabled=()=>process.env.GUEST_ACCOUNT_V165==='1'&&process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165==='1';
+export function accountReceipts(){
+  if((process.env.GUEST_ACCOUNT_V165==='1')!==(process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165==='1'))reject();
+  return accountEnabled();
+}
+export async function checkAccountSeller(db:DB,flags:{[key:string]:unknown}){
+  const modern=accountReceipts();
+  if(flags.tecnico===1){
+    if(!modern||flags.recompra_verificada!==1||Number(flags.vendedor_id)!==await verifiedArmSeller(db))reject();
+  }else if(flags.tecnico!==0||String(flags.vendedor_id)===process.env.GUEST_ARM_SELLER_ID_V157)reject();
+}
+
+// Una actualización de la tienda no debe abrir una segunda vía para el
+// mismo carrito. En una base ya migrada se cierra la vía de cuentas anterior.
+export async function conflictingLedger(db:DB,cart:string,lock=false){
+  if(accountReceipts()){
+    const [legacy]=await db.execute<RowDataPacket[]>(
+      'SELECT 1 FROM carrito_invitado_acuses WHERE cart_id=UNHEX(?)'+(lock?' FOR SHARE':''),[cart]);
+    return legacy.length!==0;
+  }
+  const [installed]=await db.execute<RowDataPacket[]>(
+    "SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='carrito_recompra_acuses'");
+  return installed.length!==0;
+}

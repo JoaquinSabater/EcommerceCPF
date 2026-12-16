@@ -1,4 +1,4 @@
--- 1.5.7 | 15/12/2026 | Tecnología. Solo con instalar.cjs y en copia aislada.
+-- 1.6.6 | 16/12/2026 | Tecnología. Solo con instalar.cjs y en copia aislada.
 -- La última publicación siempre reemplaza a la anterior, aun si queda retenida.
 CREATE TABLE carrito_invitado_publicacion (
   id TINYINT NOT NULL PRIMARY KEY CHECK (id=1),
@@ -56,17 +56,14 @@ CREATE TABLE carrito_invitado_tecnico (
 
 -- Verificamos la cuenta y la asignación actuales. Un pedido por sí solo no da beneficios.
 CREATE SQL SECURITY INVOKER VIEW carrito_invitado_habilitacion AS
- SELECT d.cliente_id, d.alta_verificada, d.revision, d.vence, d.referencia, d.auth_id, d.vendedor_id,
+ SELECT d.cliente_id, d.alta_verificada, d.revision, d.vence, d.referencia, d.auth_id, d.vendedor_id, IF(t.id IS NULL,0,1) AS tecnico,
         CASE WHEN c.Distribuidor=0 THEN d.condiciones_verificadas ELSE 0 END AS condiciones_verificadas,
         CASE
           WHEN d.recompra_verificada=0 AND d.pago_conciliado=0 AND d.remito_id IS NULL
             AND NOT EXISTS (SELECT 1 FROM remitos r WHERE r.cliente_id=c.id
               AND r.tipo_remito='normal' AND (r.estado IS NULL OR r.estado<>'anulado')) THEN 0
           WHEN d.recompra_verificada=1 AND d.pago_conciliado=1 AND d.remito_id>0
-            AND EXISTS (SELECT 1 FROM remitos r
-              JOIN pedidos p ON p.id=r.pedido_id AND p.remito_id=r.id AND p.cliente_id=r.cliente_id
-              WHERE r.id=d.remito_id AND r.cliente_id=c.id AND r.tipo_remito='normal'
-                AND r.estado='entregado') THEN 1
+            AND entregado.id IS NOT NULL THEN 1
           ELSE NULL END AS recompra_verificada
  FROM carrito_invitado_dictamen d
  JOIN carrito_invitado_revision rr ON rr.cliente_id=d.cliente_id AND rr.revision=d.revision AND rr.estado='recibida'
@@ -74,7 +71,14 @@ CREATE SQL SECURITY INVOKER VIEW carrito_invitado_habilitacion AS
    AND COALESCE(c.razon_social,'')<>'Administrador' AND c.vendedor_id=d.vendedor_id
  JOIN vendedores v ON v.id=c.vendedor_id AND v.id>0
  JOIN clientes_auth ca ON ca.cliente_id=c.id AND ca.id=d.auth_id
- WHERE NOT EXISTS (SELECT 1 FROM carrito_invitado_tecnico t WHERE t.vendedor_id=c.vendedor_id)
+ LEFT JOIN carrito_invitado_tecnico t ON t.vendedor_id=c.vendedor_id
+ LEFT JOIN remitos entrega ON entrega.id=d.remito_id AND entrega.cliente_id=c.id
+   AND entrega.tipo_remito='normal' AND entrega.estado='entregado'
+ LEFT JOIN pedidos entregado ON entregado.id=entrega.pedido_id AND entregado.remito_id=entrega.id
+   AND entregado.cliente_id=entrega.cliente_id
+ WHERE (t.id IS NULL OR (t.id=1 AND t.activo=1 AND d.alta_verificada=1
+   AND d.condiciones_verificadas=1 AND c.Distribuidor=0 AND d.recompra_verificada=1
+   AND d.pago_conciliado=1 AND d.remito_id>0 AND entregado.id IS NOT NULL))
    AND (SELECT COUNT(*) FROM clientes_auth a WHERE a.cliente_id=c.id)=1
    AND d.comprobada<=FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000)
    AND d.vence>FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000);

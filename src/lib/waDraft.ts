@@ -2,6 +2,7 @@
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import type {Pool, PoolConnection, RowDataPacket} from 'mysql2/promise';
 import {requireGuestLab,isGuestSku} from './guestCatalog';
+import {accountReceipts,checkAccountSeller,conflictingLedger} from './armMode';
 import {createCartReader} from './cartStore';
 
 export type Line={sku:string;cantidad:number;unitCents:number;title:string};
@@ -100,8 +101,12 @@ export async function receipt(cx:ReadDB,state:State){
       [state.intent,state.pendingId,state.arm!.prospectId]);
     check(saved.length===1,'CHECK',409);return state.pendingId;
   }
-  const [rows]=await cx.execute<RowDataPacket[]>(
-    'SELECT cliente_id,pedido_id FROM carrito_invitado_acuses WHERE cart_id=UNHEX(?) FOR SHARE',[state.intent]);
+  const account=state.accountId!==null&&!state.arm;
+  if(account)check(!await conflictingLedger(cx,state.intent,true),'USED',409);
+  const existing=account&&accountReceipts();
+  const [rows]=await cx.execute<RowDataPacket[]>(existing
+    ? 'SELECT cliente_id,pedido_id FROM carrito_recompra_acuses WHERE cart_id=UNHEX(?) FOR SHARE'
+    : 'SELECT cliente_id,pedido_id FROM carrito_invitado_acuses WHERE cart_id=UNHEX(?) FOR SHARE',[state.intent]);
   if(!rows.length)return undefined;
   check(rows.length===1&&Number(rows[0].cliente_id)===state.accountId&&valid(Number(rows[0].pedido_id)),'CHECK',409);
   return Number(rows[0].pedido_id);
@@ -109,6 +114,7 @@ export async function receipt(cx:ReadDB,state:State){
 export async function enabled(cx:ReadDB,id:number){
   check(await createCartReader(cx).loadAccount(id),'ACCOUNT',403);
   const [rows]=await cx.execute<RowDataPacket[]>(
-    'SELECT alta_verificada,condiciones_verificadas,vence FROM carrito_invitado_habilitacion WHERE cliente_id=? LIMIT 2',[id]);
-  check(rows.length===1&&rows[0].alta_verificada===1&&rows[0].condiciones_verificadas===1&&Number(rows[0].vence)>Date.now(),'ACCOUNT',403);
+    'SELECT alta_verificada,condiciones_verificadas,vence,tecnico,vendedor_id,recompra_verificada FROM carrito_invitado_habilitacion WHERE cliente_id=? LIMIT 2',[id]);
+  check(rows.length===1&&rows[0].alta_verificada===1&&rows[0].condiciones_verificadas===1&&Number(rows[0].vence)>Date.now()&&[0,1].includes(rows[0].recompra_verificada),'ACCOUNT',403);
+  await checkAccountSeller(cx,rows[0]);
 }

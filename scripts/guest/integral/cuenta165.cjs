@@ -1,5 +1,5 @@
 'use strict';
-// 1.6.5 · Login completo sobre HTTPS local. Sin claves fijas, sin datos ni destinos reales.
+// 1.6.6 · Login completo sobre HTTPS local. Sin claves fijas, sin datos ni destinos reales.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {randomBytes}=require('node:crypto');
 const {chromium}=require('playwright');
@@ -8,7 +8,7 @@ const {finalItems}=require('../whatsapp/arm/selecciones.json');
 const {completar}=require('../arm158/verificar-ficha.cjs');
 const {laboratorio}=require('../arm1510/solicitado.cjs');
 const {foto}=require('./rapido.cjs');
-const trace=msg=>console.log('PASS · Cuenta 1.6.5 · '+msg);
+const trace=msg=>console.log('PASS · Cuenta 1.6.6 · '+msg);
 const profile={
   business:'Razón del formulario',cuit:'30000003308',contact:'Contacto ficticio',
   phone:'1100000330',email:'ensayo330@example.invalid',address:'Calle de prueba 330',
@@ -20,7 +20,8 @@ const items=finalItems.map(({sku,cantidad})=>({sku,cantidad}));
 exports.install=async pool=>{
   await laboratorio(pool);
   assert.equal(process.env.GUEST_ACCOUNT_V165,'1');
-  for(const [file,table] of [['account165/sesion.sql','carrito_sesion_165'],['accountNotices165/avisos.sql','carrito_cuenta_avisos']]){
+  for(const [file,table] of [['account165/sesion.sql','carrito_sesion_165'],
+    ['recompra166/acuses.sql','carrito_recompra_acuses'],['accountNotices165/avisos.sql','carrito_cuenta_avisos']]){
     const sql=fs.readFileSync(path.join(__dirname,'..',file),'utf8').replace(/^\s*--[^\n]*/gm,'').trim();
     assert(sql.startsWith('CREATE TABLE '+table+' (')&&/^[^;]+;$/.test(sql));
     await pool.query(sql);
@@ -46,8 +47,15 @@ exports.run=async({pool,origin})=>{
     (SELECT COUNT(*) FROM clientes) clientes, (SELECT COUNT(*) FROM clientes_auth) accesos,
     (SELECT COUNT(*) FROM prospectos) prospectos, (SELECT COUNT(*) FROM pedidos) pedidos,
     (SELECT COUNT(*) FROM pedido_preliminar) preliminares, (SELECT COUNT(*) FROM carrito_invitado_acuses) acuses,
+    (SELECT COUNT(*) FROM carrito_recompra_acuses) recompras, (SELECT COUNT(*) FROM arm_cierres) captaciones,
+    (SELECT COUNT(*) FROM arm_oportunidades) oportunidades,
     (SELECT COUNT(*) FROM arm_solicitudes) altas, (SELECT COUNT(*) FROM carrito_cuenta_avisos) avisos`))[0];
+  const armScenario=require('./cuenta-arm166.cjs');
+  const digital=await armScenario.prepare(pool,sql);
+  const firstReceipts=()=>sql('SELECT HEX(cart_id) carrito,HEX(huella) huella,cliente_id,pedido_id FROM carrito_invitado_acuses ORDER BY pedido_id');
+  const originalReceipts=await firstReceipts();
   const before=await snapshot();
+  assert.equal(before.recompras,0);
   assert.equal(before.avisos,0,'Los pedidos del ARM ya tienen sus avisos propios');
   const browser=await chromium.launch({executablePath:process.env.CHROME_TEST_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     headless:true,args:['--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check']});
@@ -55,10 +63,12 @@ exports.run=async({pool,origin})=>{
   const account=origin+'/api/invitado/cuenta';
   let stage='arranque';
   const second={cuit:'30000003316',password:randomBytes(20).toString('hex')};
-  const leaks=s=>[second.password,second.cuit,'cuenta37@local.invalid',password,profile.cuit,
+  const leaks=s=>[digital.credentials.password,digital.credentials.cuit,digital.email,digital.phone,second.password,second.cuit,'cuenta37@local.invalid',password,profile.cuit,
     profile.email,'titular@local.invalid',profile.phone].some(v=>s.includes(v));
-  const makePage=async width=>{
+  const makePage=async(width,arm=false)=>{
     const context=await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:'block',viewport:{width,height:880},hasTouch:width<600});
+    // Dos orígenes de clientes ficticios en el servidor HTTPS local. Se conserva el límite de cinco ingresos por IP.
+    if(arm)await context.setExtraHTTPHeaders({'x-real-ip':'192.0.2.66'});
     await context.route('**/*',r=>{
       const req=r.request(),url=new URL(req.url());
       if(!leaks(req.url())){
@@ -136,18 +146,53 @@ exports.run=async({pool,origin})=>{
     }
     assert.deepEqual(await cart(p),selection);
   };
-  const verifyOrder=async(customer,total)=>{
-    const [row]=await sql('SELECT id,cliente_id,vendedor_id,prospecto_id FROM pedido_preliminar WHERE cliente_id=?',[customer]);
-    assert(row&&row.id>0&&row.cliente_id===customer&&row.vendedor_id===1&&row.prospecto_id===null);
+  const verifyOrder=async(customer,total,seller=1)=>{
+    const [row]=await sql('SELECT id,cliente_id,vendedor_id,prospecto_id FROM pedido_preliminar WHERE cliente_id=? ORDER BY id DESC LIMIT 1',[customer]);
+    assert(row&&row.id>0&&row.cliente_id===customer&&row.vendedor_id===seller&&row.prospecto_id===null);
     const detail=await sql('SELECT articulo_codigo_interno sku,cantidad_solicitada cantidad,precio_unitario precio FROM pedido_preliminar_detalle WHERE pedido_preliminar_id=? ORDER BY sku',[row.id]);
     assert.deepEqual(detail.map(r=>[r.sku,Number(r.cantidad),Math.round(Number(r.precio)*100)]),
       finalItems.map(r=>[r.sku,r.cantidad,r.unitCents]));
     assert.equal(detail.reduce((n,r)=>n+Number(r.cantidad),0),83);
     assert.equal(detail.reduce((n,r)=>n+Math.round(Number(r.precio)*100)*r.cantidad,0),20500);
-    const notices=await sql('SELECT destinatario,cliente_id,vendedor_id,estado FROM carrito_cuenta_avisos WHERE pedido_id=? ORDER BY destinatario',[row.id]);
-    assert.deepEqual(notices,['cliente','vendedor'].map(destinatario=>({destinatario,cliente_id:customer,vendedor_id:1,estado:'pending'})));
-    assert.deepEqual(await snapshot(),{...total,preliminares:total.preliminares+1,acuses:total.acuses+1,avisos:total.avisos+2});
+    const technical=seller===901;
+    const [buyer]=await sql('SELECT c.vendedor_id,a.id auth_id FROM clientes c JOIN clientes_auth a ON a.cliente_id=c.id WHERE c.id=?',[customer]);
+    assert.equal(buyer.vendedor_id,seller);
+    const receipts=await sql(`SELECT cliente_id,vendedor_id,auth_id,tecnico,CAST(contenido AS CHAR) contenido
+      FROM carrito_recompra_acuses WHERE pedido_id=?`,[row.id]);
+    assert.equal(receipts.length,1);
+    const {contenido,...owner}=receipts[0];
+    assert.deepEqual(owner,{cliente_id:customer,...buyer,tecnico:Number(technical)});
+    assert.deepEqual(JSON.parse(contenido),{pedido:row.id,totalCentavos:20500,
+      items:finalItems.map(({sku,cantidad,unitCents})=>({sku,cantidad,centavos:unitCents}))});
+    const notices=await sql('SELECT destinatario,cliente_id,vendedor_id,auth_id,estado FROM carrito_cuenta_avisos WHERE pedido_id=? ORDER BY destinatario',[row.id]);
+    assert.deepEqual(notices,['cliente',technical?'ventas':'vendedor'].map(destinatario=>({destinatario,cliente_id:customer,...buyer,estado:'pending'})));
+    assert.deepEqual(await snapshot(),{...total,preliminares:total.preliminares+1,recompras:total.recompras+1,avisos:total.avisos+2});
     return row.id;
+  };
+  const confirmWeb=async(phone,customer,total,seller=1)=>{
+    let saved=false;
+    const confirm=origin+'/api/invitado/confirmar';
+    await phone.route(confirm,async route=>{
+      // Cinco cierres por la API con la misma sesión real. Se pierde la respuesta en el navegador.
+      const replies=await Promise.all(Array.from({length:5},()=>route.fetch({maxRetries:0})));
+      const status=replies.map(r=>r.status());
+      assert.deepEqual(status,[200,200,200,200,200]);
+      const bodies=await Promise.all(replies.map(r=>r.json()));
+      assert.equal(new Set(bodies.map(b=>b.orderId)).size,1);
+      assert.equal(bodies.filter(b=>b.repeated===false).length,1);
+      assert.equal(bodies.filter(b=>b.repeated===true).length,4);
+      trace('Cinco cierres web con sesión confirmaron el mismo preliminar una sola vez.');
+      saved=true;return route.abort('failed');
+    },{times:1});
+    await button(phone,'Confirmar pedido').click();
+    await button(phone,'Comprobar envío').waitFor();
+    assert(saved);
+    const id=await verifyOrder(customer,total,seller);
+    await button(phone,'Comprobar envío').click();
+    await phone.getByText('Pedido recibido · Nº '+id,{exact:true}).waitFor();
+    assert.equal(await verifyOrder(customer,total,seller),id);
+    assert.deepEqual(await cart(phone),[]);
+    return id;
   };
   try{
     stage='cabecera y selección';
@@ -229,21 +274,7 @@ exports.run=async({pool,origin})=>{
     await capture(phone,'43-revision-cuenta');
     trace('CUIT coincidente. Sin alta duplicada ni pedido hasta autenticar y confirmar. Se retoman las 20 cantidades y el importe.');
     stage='confirmación web y recuperación del acuse';
-    let saved=false;
-    const confirm=origin+'/api/invitado/confirmar';
-    await phone.route(confirm,async route=>{
-      const r=await route.fetch({maxRetries:0});
-      if(r.status()!==200)return route.fulfill({response:r});
-      saved=true;return route.abort('failed');
-    },{times:1});
-    await button(phone,'Confirmar pedido').click();
-    await button(phone,'Comprobar envío').waitFor();
-    assert(saved);
-    const id=await verifyOrder(38,before);
-    await button(phone,'Comprobar envío').click();
-    await phone.getByText('Pedido recibido · Nº '+id,{exact:true}).waitFor();
-    assert.equal(await verifyOrder(38,before),id);
-    assert.deepEqual(await cart(phone),[]);
+    const id=await confirmWeb(phone,38,before);
     assert.deepEqual(await sql('SELECT email,razon_social,vendedor_id FROM clientes WHERE id=38'),
       [{email:'titular@local.invalid',razon_social:'Prueba habitual',vendedor_id:1}]);
     await capture(phone,'44-acuse-cuenta');
@@ -258,10 +289,24 @@ exports.run=async({pool,origin})=>{
     await phone.context().close();
     trace('Web con respuesta perdida. Un solo preliminar de 20 SKU, 83 unidades y USD 205 para la cuenta original. Vendedor humano conservado, dos avisos en espera sin duplicados y sesión vencida reconocida.');
     stage='cuenta habitual desde una propuesta por WhatsApp';
-    await require('./cuenta-wa165.cjs')({origin,pool,sql,makePage,button,signIn,second,snapshot,verifyOrder,capture,inspect});
+    const helpers={origin,pool,sql,makePage,button,signIn,snapshot,verifyOrder,capture,inspect};
+    const whatsapp=require('./cuenta-wa165.cjs');
+    await whatsapp(helpers,{customer:37,credentials:second,seller:1,source:null,prospect:504,email:'cuenta37@local.invalid',phone:'1100000331'});
+    stage='recompra web del ARM con entrega y conciliación';
+    const webId=await armScenario.run({...helpers,choose,items,confirmWeb},digital);
+    stage='recompra por WhatsApp de la misma cuenta del ARM';
+    const waId=await whatsapp(helpers,digital);
+    assert.notEqual(webId,waId);
+    assert.deepEqual(await sql('SELECT pedido_id FROM carrito_recompra_acuses WHERE cliente_id=? ORDER BY pedido_id',[digital.customer]),
+      [{pedido_id:webId},{pedido_id:waId}]);
+    assert.deepEqual(await snapshot(),{...before,prospectos:before.prospectos+1,oportunidades:before.oportunidades+1,
+      preliminares:before.preliminares+4,
+      recompras:before.recompras+4,avisos:before.avisos+8});
+    assert.deepEqual(await firstReceipts(),originalReceipts);
+    trace('Cuatro pedidos distintos. Dos recompras de la misma cuenta ARM, sin reasignación ni alta o captación duplicada. Acuses de primera compra intactos.');
     assert.deepEqual(violations,[]);
   }catch(e){
-    const frames=(e.stack||'').split('\n').map(l=>l.match(/cuenta(?:-wa)?165\.cjs:\d+:\d+/)?.[0]).filter(Boolean);
-    throw Error('Cuenta 1.6.5 · '+stage+' · '+e.name+' · '+frames.join(' '));
+    const frames=(e.stack||'').split('\n').map(l=>l.match(/cuenta(?:-wa165|-arm166|165)\.cjs:\d+:\d+/)?.[0]).filter(Boolean);
+    throw Error('Cuenta 1.6.6 · '+stage+' · '+e.name+' · '+frames.join(' '));
   }finally{await browser.close()}
 };

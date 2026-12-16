@@ -3,11 +3,12 @@ import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import type {NextRequest} from 'next/server';
 import type {Pool,RowDataPacket} from 'mysql2/promise';
 import {requireGuestLab} from './guestCatalog';
+import {accountEnabled} from './armMode';
 import {verifyAuth,isAdmin} from './auth';
 
 type DB=Pick<Pool,'execute'>;
 export const cookie165='__Secure-cpf-cuenta';
-export const accountEnabled=()=>process.env.GUEST_ACCOUNT_V165==='1'&&process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165==='1';
+export {accountEnabled} from './armMode';
 export const age165=30*60;
 export const digest=(token:string)=>createHash('sha256').update(token).digest();
 export function sessionRef(req:NextRequest){

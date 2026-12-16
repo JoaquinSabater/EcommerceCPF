@@ -3,7 +3,7 @@
 import type {Pool,RowDataPacket} from 'mysql2/promise';
 import {activeList,guestIdentity,isGuestSku} from './guestCatalog';
 import {createCartReader} from './cartStore';
-import {armSeller} from './armMode';
+import {armSeller,checkAccountSeller} from './armMode';
 
 type DB=Pick<Pool,'execute'>;
 type Line={sku:string;cantidad:number;unitCents:number};
@@ -33,13 +33,14 @@ async function inspect(db:DB,id:number,skus:string[],first?:FirstCheck){
     validUntil=verified.vence;
   }else{
     const [permissions]=await db.execute<RowDataPacket[]>(
-      'SELECT alta_verificada, condiciones_verificadas, recompra_verificada, vence, revision, auth_id, vendedor_id, referencia '+
+      'SELECT alta_verificada, condiciones_verificadas, recompra_verificada, vence, revision, auth_id, vendedor_id, tecnico, referencia '+
       'FROM carrito_invitado_habilitacion WHERE cliente_id=? LIMIT 2',[id]);
     const flags=permissions[0];
     if(permissions.length!==1||flags.alta_verificada!==1||flags.condiciones_verificadas!==1||
       ![0,1].includes(flags.recompra_verificada)||!positive(Number(flags.revision))||
       !positive(Number(flags.auth_id))||!positive(Number(flags.vendedor_id))||
       typeof flags.referencia!=='string'||flags.referencia.length<8)fail('ACCOUNT');
+    await checkAccountSeller(db,flags);
     validUntil=Number(flags.vence);
   }
   if(!positive(validUntil)||Date.now()>=validUntil)fail('ACCOUNT');
