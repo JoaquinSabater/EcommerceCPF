@@ -172,7 +172,14 @@ async function run({page,origin,pool,capture}){
     await button('Mantener cantidades anteriores',page.locator('aside')).click();
     assert.deepEqual(await saved(),[{sku:'TEST0004',cantidad:10}]);
     await button('Cerrar carrito').click();
-    await button('Abrir carrito').click();
+    // Al montar el panel se vuelve a pedir la cotización. Evitar leer el monto
+    // anterior justo cuando la pantalla lo retira para iniciar esa consulta.
+    if(pesos){
+      const rate=page.waitForResponse(r=>r.url()===origin+'/api/invitado/cotizacion'&&r.request().method()==='GET');
+      await button('Abrir carrito').click();
+      assert.equal((await rate).status(),200);
+      await page.locator('aside [data-rate-notice]').filter({hasText:'USD 1 = ARS 1.500'}).waitFor();
+    }else await button('Abrir carrito').click();
     await page.locator('aside [data-quick-progress]').filter({hasText:'USD 190,00'}).waitFor();
     if(pesos)await pesos.price(page.locator('aside [data-quick-progress]'),19000);
     await button('Cerrar carrito').click();

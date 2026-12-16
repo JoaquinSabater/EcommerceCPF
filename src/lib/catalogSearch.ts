@@ -172,6 +172,12 @@ export function buscar<T extends SearchItem>(productos:readonly T[],query:Query,
   const numbers=words.filter(w=>/^\d+$/.test(w));
   const suffix=words.filter(w=>qualifiers.test(w));
   const phone=models.length>0||numbers.length>0&&(words.some(w=>makeWord.test(w))||suffix.length>0);
+  // En «Silky 2.0 Samsung» la edición del diseño no es un número de teléfono.
+  // Mantener los términos de búsqueda y la coincidencia estricta si se indicó
+  // un modelo, un calificador u otro número además de la edición.
+  const edition=phone&&!models.length&&!suffix.length?raw.match(/\b\d+[.,]\d+\b/g):null;
+  const designVersion=edition?.length===1&&!/\d/.test(raw.replace(edition[0],''))?
+    edition[0].replace(',','.'):undefined;
   const agrees=(labels:string[])=>models.every(w=>labels.includes(w))&&
     (models.length>0||numbers.some(w=>labels.includes(w)))&&
     labels.every(w=>!qualifiers.test(w)||suffix.includes(w))&&suffix.every(w=>labels.includes(w));
@@ -188,9 +194,11 @@ export function buscar<T extends SearchItem>(productos:readonly T[],query:Query,
       // «14» tampoco identifica el «14 Pro Max» de un rótulo compartido,
       // aunque en la consulta falte «iPhone». Omitir los números de diseño.
       const multi=separator.test(item.model);
+      const versionInTitle=designVersion&&item.title.match(/\b\d+[.,]\d+\b/g)?.some(v=>v.replace(',','.')===designVersion);
+      const matchPhone=phone&&!versionInTitle;
       const numeric=sharedModels&&multi&&!phone&&numbers.length===1&&
         m.split(' ').includes(numbers[0])&&!norm(item.title).split(' ').includes(numbers[0]);
-      if((phone||numeric)&&multi){
+      if((matchPhone||numeric)&&multi){
         if(!sharedModels){
           if(!mod&&!q.includes(m))continue;
         }else if(!(' '+q+' ').includes(' '+m+' ')){
@@ -204,7 +212,7 @@ export function buscar<T extends SearchItem>(productos:readonly T[],query:Query,
         }
       }
       const labels=m.split(' ');
-      if((phone||numeric)&&!agrees(labels))continue;
+      if((matchPhone||numeric)&&!agrees(labels))continue;
       const ownBrand=brand(item.brand), title=concepts(norm(item.title));
       const brandLabels=ownBrand.split(' ');
       if(words.some(w=>makeWord.test(w)&&!brandLabels.includes(w)&&!labels.includes(w)&&

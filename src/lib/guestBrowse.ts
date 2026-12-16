@@ -4,9 +4,10 @@ import type {Pool} from 'mysql2/promise';
 import type {GuestProduct} from './guestCatalog';
 import {modelOptions} from './catalogSearch';
 import {rankAvailable} from './guestRanking164';
+import {quickWindow} from './guestQuick';
 import {compareVariant} from './guestAlphabet';
 
-export type BrowseQuery={explorar?:true; filtroMarca?:string; filtroModelo?:string; filtroDiseno?:string; abrir?:string};
+export type BrowseQuery={explorar?:true; rapido?:true; filtroMarca?:string; filtroModelo?:string; filtroDiseno?:string; abrir?:string};
 export type BrowseInfo={
   total:number; brands:string[]; models:string[]; best:GuestProduct[];
   designOptions?:{key:string;title:string;category:string}[];
@@ -21,17 +22,21 @@ export async function browseAvailable(
 ){
   for(let i=0;i<rows.length;i+=400)await check(rows.slice(i,i+400).map(p=>p.sku));
   const live=rows.filter(p=>stock.get(p.sku));
-  const brands=labels(live.map(p=>p.brand));
+  const inDesign=(p:GuestProduct)=>!query.rapido||!query.filtroDiseno||p.designKey===query.filtroDiseno;
+  const brands=labels(live.filter(inDesign).map(p=>p.brand));
   const selectedBrand=query.filtroMarca?live.filter(p=>p.brand===query.filtroMarca):live;
   const choices=new Map<string,string[]>();
   for(const p of selectedBrand)if(!choices.has(p.model))choices.set(p.model,modelOptions(p.model));
-  const models=labels([...choices.values()].flat());
+  const models=labels([...new Set(selectedBrand.filter(inDesign).map(p=>p.model))].flatMap(m=>choices.get(m)!));
   const candidates=query.filtroModelo?
     selectedBrand.filter(p=>choices.get(p.model)!.includes(query.filtroModelo!)):selectedBrand;
   // Las opciones siguen accesibles aunque se elija un diseño. Los destacados
   // y el total respetan el filtro antes de calcular el orden de venta.
   const matches=query.filtroDiseno?candidates.filter(p=>p.designKey===query.filtroDiseno):candidates;
-  const {ordered,...period}=await rankAvailable(db,matches);
+  // Pedido rápido necesita el índice aunque la exploración comercial esté apagada.
+  // En ese caso no se activa el ranking de fichas ni se publican destacados nuevos.
+  const {ordered,...period}=query.explorar?await rankAvailable(db,matches):
+    {ordered:matches,best:[],ranked:false,...quickWindow(Date.now()),caution:false,partial:false};
   const groups=new Map<string,BrowseInfo['designs'][number]>();
   for(const p of ordered){
     const key=p.designKey;
@@ -52,9 +57,10 @@ export async function browseAvailable(
   }
   // Un cambio de stock puede hacer desaparecer el grupo abierto. En ese caso
   // se muestra el listado actualizado y nunca se vuelca otra variante bajo su título.
-  const expanded=query.abrir&&groups.has(query.abrir)&&ordered.length>24;
+  const expanded=ordered.length>24&&query.abrir&&groups.has(query.abrir)?query.abrir:
+    query.rapido&&groups.size===1?ordered[0].designKey:undefined;
   // Ordenar todo el diseño antes del corte de página evita que A2 quede
   // después de A10 si las dos variantes pertenecen a tandas distintas.
-  const result=expanded?ordered.filter(p=>p.designKey===query.abrir).sort(compareVariant):ordered;
+  const result=expanded?ordered.filter(p=>p.designKey===expanded).sort(compareVariant):ordered;
   return {browse,result};
 }

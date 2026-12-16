@@ -15,8 +15,12 @@ export function parseSearch(input:unknown):PageRequest|null {
   const v=input as Record<string,unknown>;
   const allowed=['q','tipo','marca','modelo','familia','cursor','seleccion'];
   if(designsEnabled())allowed.push('diseno');
-  if(browseEnabled()&&v.explorar===true){
-    allowed.push('explorar','filtroMarca','filtroModelo','abrir','filtroDiseno');
+  const explore=browseEnabled()&&v.explorar===true;
+  const quick=process.env.GUEST_QUICK_V160==='1'&&v.rapido===true;
+  if(explore)allowed.push('explorar');
+  if(quick)allowed.push('rapido');
+  if(explore||quick){
+    allowed.push('filtroMarca','filtroModelo','abrir','filtroDiseno');
     if(v.filtroDiseno!==undefined&&(typeof v.filtroDiseno!=='string'||!/^[a-f0-9]{32}$/.test(v.filtroDiseno)))return null;
     for(const field of [v.filtroMarca,v.filtroModelo]){
       if(field!==undefined&&(typeof field!=='string'||!field.trim()||field.length>255||/[\u0000-\u001f]/.test(field)))return null;
@@ -127,19 +131,21 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
   const scope=strip?candidates.filter(p=>p.category===query.familia&&
     (!query.diseno||strip.keys.get(itemOf.get(p.sku)!)===query.diseno)):query.diseno?[]:candidates;
   const enhanced=browseEnabled();
-  const {productos:matches,aclaracion}=buscar(scope,query,enhanced);
+  const fast=!!quick&&query.rapido===true;
+  const {productos:matches,aclaracion}=buscar(scope,query,enhanced||fast);
   let productos:readonly {sku:string}[]=matches;
   let browse:BrowseInfo|undefined;
   let limit=pageSize;
-  if(enhanced&&query.explorar){
+  if((enhanced&&query.explorar)||fast){
     const {browseAvailable}=await import('./guestBrowse');
     const picked=await browseAvailable(db,matches.map(p=>index.get(p.sku)!),query,stock,check);
     browse=picked.browse;
     productos=picked.result;
-    if(query.abrir)limit=120;
+    if(query.abrir||(fast&&browse.designs.length===1))limit=120;
     // Incluir también la secuencia de SKU. Cambiar el ranking o la disponibilidad
     // entre páginas fuerza una nueva lectura en lugar de mezclar dos resultados.
-    filters.push('167',query.filtroMarca,query.filtroModelo,query.filtroDiseno,query.abrir,browse.through,hash(productos.map(p=>p.sku)));
+    filters.push(fast?'1612':'167',query.filtroMarca,query.filtroModelo,query.filtroDiseno,query.abrir,browse.through,hash(productos.map(p=>p.sku)));
+    if(fast)filters.push(hash([!!query.explorar,browse.total,browse.designs.map(d=>[d.key,d.count])]));
   }
   const mark=hash(filters);
   if(prior&&prior!==mark)throw new StalePage();

@@ -4,6 +4,7 @@ import type {GuestProduct} from '@/lib/guestCatalog';
 import type {DesignOption} from '@/lib/guestDesigns';
 import type {GuestQuick} from '@/lib/guestQuick';
 import type {BrowseInfo} from '@/lib/guestBrowse';
+import {completeFamily,unpack} from '@/lib/guestFamily';
 
 type Page = {
   products: (GuestProduct & {detail?:number})[];
@@ -24,44 +25,49 @@ type Result={
 const empty:Result={load:'loading',revision:'',rows:[],all:[],groups:[],options:[],more:null,updated:false,key:'',family:'',designs:[]};
 
 export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|null,
-  q:string, familia:string, tipo:string, retry:number,diseno='',explore=false,brand='',model='',expanded='',focused=''){
+  q:string, familia:string, tipo:string, retry:number,diseno='',explore=false,brand='',model='',expanded='',focused='',fast=false){
   const [result,set]=useState<Result>(empty);
   const [request,begin]=useState<{key:string;cursor:string}|null>(null);
   const selection=useRef<string[]>([]);
   useEffect(()=>{selection.current=cart?.items.map(l=>l.sku)??[]},[cart]);
   const ready=!!cart;
-  const key=JSON.stringify([q,familia,tipo,retry,diseno,explore,brand,model,expanded,focused]);
+  const key=JSON.stringify([q,familia,tipo,retry,diseno,explore,brand,model,expanded,focused,fast]);
   const cursor=request?.key===key?request.cursor:null;
   useEffect(()=>{
     if(!enabled||!ready)return;
     const ctrl=new AbortController();
     const current=()=>!ctrl.signal.aborted;
     set(prev=>({...prev,load:'loading',key,quick:undefined,options:[],rows:cursor?prev.rows:[],more:null,updated:false}));
-    async function run(pointer:string|null,refreshed=false):Promise<void>{
-      const requested=selection.current;
+    const stale=new Error('Cambió el catálogo');
+    const requested=selection.current;
+    async function read(pointer:string|null):Promise<Page>{
       const r=await fetch('/api/invitado/productos',{
         method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({q,familia,tipo,diseno:diseno||undefined,cursor:pointer??undefined,seleccion:requested,
-          ...(explore?{explorar:true,filtroMarca:brand||undefined,filtroModelo:model||undefined,abrir:expanded||undefined,filtroDiseno:focused||undefined}:{})}),
+          explorar:explore||undefined,rapido:fast||undefined,
+          ...(explore||fast?{filtroMarca:brand||undefined,filtroModelo:model||undefined,abrir:expanded||undefined,filtroDiseno:focused||undefined}:{})}),
         signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(20000)])
       });
-      if(!current())return;
-      if(pointer&&r.status===409){
-        // Evitar que una elección de la página anterior quede fuera de la nueva respuesta.
+      ctrl.signal.throwIfAborted();
+      if(pointer&&r.status===409)throw stale;
+      if(!r.ok)throw Error();
+      return r.json();
+    }
+    async function run(pointer:string|null,refreshed=false):Promise<void>{
+      let page:Page,visible:GuestProduct[];
+      try{
+        const first=await read(pointer);
+        if(fast)({page,rows:visible}=await completeFamily(first,expanded,read));
+        else{page=first;visible=unpack(first)}
+      }catch(err){
+        if(err!==stale||refreshed||!current())throw err;
+        // Descartar la tanda completa y reintentar una sola vez desde el inicio.
         set(prev=>({...prev,rows:[],all:[],more:null}));
         return run(null,true);
       }
-      if(!r.ok)throw Error();
-      const page:Page=await r.json();
       // Evitar presentar la primera página como catálogo si falta el índice.
       if(explore&&(!page.browse||!Array.isArray(page.browse.designs)||
         page.browse.designs.reduce((n,d)=>n+d.count,0)!==page.browse.total))throw Error();
-      const visible=page.products.map(({detail,...p})=>{
-        if(detail===undefined)return p;
-        const sheet=page.details?.[detail];
-        if(!sheet||typeof sheet.commercial!=='string'||!Array.isArray(sheet.images))throw Error();
-        return {...p,commercial:sheet.commercial,images:sheet.images};
-      });
       if(!current())return;
       set(prev=>{
         const append=pointer!==null&&prev.revision===page.revision&&prev.key===key;
@@ -84,21 +90,20 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
         }
         return {key,load:'loaded',rows,all:[...all.values()],revision:page.revision,
           family:familia,designs:page.designs??[],quick,browse:page.browse,
-          groups:page.groups,options:page.aclaracion,more:page.next,updated:refreshed};
+          groups:page.groups,options:page.aclaracion,more:fast?null:page.next,updated:refreshed};
       });
     }
     const timer=setTimeout(()=>run(cursor).catch(()=>{
       if(current())set(prev=>({...prev,load:'failed',more:null}));
     }),q&&!cursor&&!expanded&&!brand&&!model?180:0);
     return ()=>{ctrl.abort();clearTimeout(timer)};
-  },[enabled,ready,q,familia,tipo,key,cursor,diseno,explore,brand,model,expanded,focused]);
+  },[enabled,ready,q,familia,tipo,key,cursor,diseno,explore,brand,model,expanded,focused,fast]);
   // El cursor de una búsqueda anterior no vale al volver al mismo texto.
   useEffect(()=>{begin(prev=>prev?.key===key?prev:null)},[key]);
   function next(){
     if(result.more&&result.key===key)begin({key,cursor:result.more});
   }
   return {...result,loadingNew:enabled&&result.key!==key,
-    appending:!!cursor&&result.key===key&&result.load==='loading'&&!!result.rows.length,
     quick:result.key===key&&result.load==='loaded'?result.quick:undefined,
     designs:result.family===familia&&result.load!=='failed'?result.designs:[],next};
 }

@@ -201,11 +201,13 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const invalidCodes=Object.keys(rejected);
   const designs=advanced&&process.env.NEXT_PUBLIC_GUEST_DESIGNS_V158==='1';
   const explore=quickEnabled&&process.env.NEXT_PUBLIC_GUEST_BROWSE_V164==='1';
+  const fastBrowse=quickEnabled&&fast;
   const [choice,pick]=useState(clearChoice);
   const result=useGuestResults(advanced,cart,filter,subcategory,kind,retry,designs?design:'',
-    explore,choice.brand,choice.model,fast?choice.expanded:'',fast?choice.focused:'');
-  const info=explore&&result.load!=='failed'?result.browse:undefined;
-  const grouped=!!(fast&&info&&info.total>24);
+    explore,choice.brand,choice.model,fast?choice.expanded:'',fast?choice.focused:'',fastBrowse);
+  const info=(explore||fastBrowse)&&result.load!=='failed'?result.browse:undefined;
+  // Un único diseño se presenta abierto, incluso si excede una página de fichas.
+  const grouped=!!(fastBrowse&&info&&info.total>24&&info.designs.length>1);
   const quick=quickEnabled?result.quick:undefined;
   const load=advanced?result.load:legacyLoad;
   const catalog=advanced?result.all:legacy;
@@ -458,7 +460,6 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const progress=!account.active&&quick&&priced&&!cannotReview&&!issues.length&&!frozen&&!order&&units>0?quick:undefined;
   const count=units.toLocaleString('es-AR')+(units===1?' unidad':' unidades');
   // En pedido rápido la tira y el selector comparten una sola identidad de diseño.
-  const fastBrowse=fast&&explore;
   const currentDesign=fastBrowse?choice.focused:design;
   const strip=useMemo(()=>fastBrowse?[...result.designs].sort((a,b)=>
     compareDesign({...a,category:subcategory},{...b,category:subcategory})):result.designs,
@@ -468,7 +469,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
       if(fastBrowse)pick({...clearChoice,focused:d,expanded:d});
       else{pick(clearChoice);setDesign(d)}
     }} pending={load!=='loaded'}/>;
-  const variants=quickEnabled&&fast&&<QuickList rows={filtered} lines={lines} nested={grouped} alphabet={!!info}
+  const variants=fastBrowse&&info&&!refreshing&&<QuickList key={result.key} rows={filtered} lines={lines} nested={grouped} alphabet
     controls={(p,n)=><fieldset disabled={frozen||!cart}>{stepper(p,n,true)}</fieldset>}
     inspect={(p,opener)=>{warnDetail('');inspect({sku:p.sku,opener})}}/>;
   const invalidNotice=invalidCodes.length>0&&<div role="alert" className="notice">
@@ -523,8 +524,8 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
           <p>Primera compra desde <Price cents={20000} short inline/> en mercadería. {!fast&&(guestMode?'Podés enviar tu pedido como invitado.':'Solo necesitás una cuenta habilitada para confirmar.')}</p>}
         {!demo&&!drawer&&<RateNotice refreshKey={review?.expires}/>}
         {quickEnabled&&<div className={styles.view} role="group" aria-label="Vista del catálogo">
-          <button type="button" aria-pressed={!fast} onClick={()=>{if(fastBrowse&&subcategory&&designs)setDesign(choice.focused);setFast(false);pick({...choice,expanded:'',focused:''})}}><LayoutGrid size={17}/>Ver productos</button>
-          <button type="button" aria-pressed={fast} onClick={()=>{if(!fast&&explore&&design){pick({...choice,focused:design,expanded:design});setDesign('')}setFast(true)}}><List size={18}/>Pedido rápido</button>
+          <button type="button" aria-pressed={!fast} onClick={()=>{if(fastBrowse&&subcategory&&designs)setDesign(choice.focused);setFast(false);pick(explore?{...choice,expanded:'',focused:''}:clearChoice)}}><LayoutGrid size={17}/>Ver productos</button>
+          <button type="button" aria-pressed={fast} onClick={()=>{if(!fast&&design){pick({...choice,focused:design,expanded:design});setDesign('')}setFast(true)}}><List size={18}/>Pedido rápido</button>
         </div>}
         <label className="search"><Search size={21}/><input type="search" placeholder="Buscar por producto, marca, modelo o código" aria-label="Buscar artículos"
           maxLength={120} value={filter} onChange={e=>{search(e.target.value);setKind('');pick(clearChoice);limit(24)}}/></label>
@@ -541,7 +542,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         {info&&!!(info.total||choice.brand||choice.model||choice.focused)&&<FilterBar fast={fast} info={info} choice={choice} change={pick} waiting={refreshing}/>}
         {advanced&&result.updated&&<p role="status">El catálogo se actualizó. Conservamos tu selección y volvimos al inicio.</p>}
         {invalidNotice}
-        {quick&&<QuickAdvice data={quick} featured={fast?info:undefined} catalog={byCode} lines={lines} disabled={frozen||!cart}
+        {quick&&<QuickAdvice data={quick} featured={fast&&explore?info:undefined} catalog={byCode} lines={lines} disabled={frozen||!cart}
           specific={!!(filter.trim()||design||kind||choice.brand||choice.model||choice.expanded||choice.focused)}
           add={p=>change(p.sku,p.step)}/>}
         <div className="found" aria-live="polite">{info?
@@ -551,8 +552,8 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         {load==='failed'&&<p role="alert">No pudimos completar el catálogo. <button className="link" onClick={()=>reload(n=>n+1)}>Reintentar</button></p>}
         {load==='loaded'&&!filtered.length&&(!advanced||!result.options.length)&&<p>
           {quick?.alternatives.length?'Sin disponibilidad para esta búsqueda.':'No encontramos artículos.'} <button className="link" onClick={resetFilters}>Ver todos</button></p>}
-        {grouped&&info?<DesignBrowser info={info} choice={choice} change={pick} waiting={refreshing&&!result.appending}
-          more={!!result.more} next={result.next}>{variants}</DesignBrowser>:quickEnabled&&fast?variants:
+        {grouped&&info?<DesignBrowser info={info} choice={choice} change={pick} waiting={refreshing}>
+          {variants}</DesignBrowser>:quickEnabled&&fast?variants:
         <div className="gridCards">{filtered.slice(0,advanced?filtered.length:page).map(p=>{
           const n=lines.find(l=>l.sku===p.sku)?.cantidad;
           return <article key={p.sku} className={n?'selected':''}>
@@ -573,7 +574,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
             </div>
           </article>
         })}</div>}
-        {advanced&&!grouped&&result.more&&load==='loaded'&&<button className="more" onClick={result.next}>Ver más productos</button>}
+        {advanced&&!fastBrowse&&result.more&&load==='loaded'&&<button className="more" onClick={result.next}>Ver más productos</button>}
         {!advanced&&filtered.length>page&&<button className="more" onClick={()=>limit(page+24)}>Ver más productos</button>}
       </section>
       {drawer&&<button className="shade" aria-label="Cerrar panel" onClick={()=>open(false)}/>}

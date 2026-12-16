@@ -14,6 +14,8 @@ if(stock&&!process.argv.includes('--pesos'))throw Error('El ensayo de stock requ
 const pesos=process.argv.includes('--pesos');
 const avisos=process.argv.includes('--avisos');
 const silky=process.argv.includes('--silky');
+const list1612=process.argv.includes('--lista1612');
+if(list1612&&!rapido)throw Error('La prueba de familias completas requiere --rapido');
 const cuenta=process.argv.includes('--cuenta');
 const replica=process.argv.includes('--replica1610');
 if(replica&&!cuenta)throw Error('El ensayo de réplica requiere --cuenta');
@@ -98,7 +100,8 @@ try{
     if(cert.status!==0)throw Error('No se pudo preparar HTTPS local');
     const modules=fs.realpathSync(path.join(source,'node_modules'));
     const paths=[path.join(modules,'.pnpm/node_modules'),modules,process.env.NODE_PATH].filter(Boolean);
-    const run=spawnSync('python3',[path.join(__dirname,'motor.py'),tmp],{cwd:tmp,env:{...env,MYSQL_TEST_HOME:path.resolve(process.env.MYSQL_TEST_HOME),CHROME_TEST_PATH:process.env.CHROME_TEST_PATH,NODE_PATH:paths.join(path.delimiter)},stdio:'inherit'});
+    const extra=list1612?{TEST_LIST_1612:'1',SILKY_1612_HTML:process.env.SILKY_1612_HTML,SILKY_1612_CAPTURE:process.env.SILKY_1612_CAPTURE}:{};
+    const run=spawnSync('python3',[path.join(__dirname,'motor.py'),tmp],{cwd:tmp,env:{...env,...extra,MYSQL_TEST_HOME:path.resolve(process.env.MYSQL_TEST_HOME),CHROME_TEST_PATH:process.env.CHROME_TEST_PATH,NODE_PATH:paths.join(path.delimiter)},stdio:'inherit'});
     process.exitCode=run.status??1;
   }
 } finally {

@@ -55,8 +55,8 @@ export function BrowseSummary({info,shown,grouped,fast}:{info:BrowseInfo;shown:n
   </div>;
 }
 
-export function DesignBrowser({info,choice,change,waiting,children,more,next}:Props&{
-  children:ReactNode;more:boolean;next:()=>void;
+export function DesignBrowser({info,choice,change,waiting,children}:Props&{
+  children:ReactNode;
 }){
   const prefix=useId();
   const close=(id:string)=>{
@@ -79,7 +79,6 @@ export function DesignBrowser({info,choice,change,waiting,children,more,next}:Pr
         <div id={id+'-panel'} hidden={!open} aria-labelledby={id}>
           {open&&(waiting?<div className={styles.loading} role="status">Cargando modelos…</div>:<>
             {children}
-            {more&&<button type="button" className="more" onClick={next}>Ver más modelos</button>}
             <button type="button" className={styles.close} onClick={()=>close(id)}>Cerrar modelos <ChevronUp size={16}/></button>
           </>)}
         </div>
