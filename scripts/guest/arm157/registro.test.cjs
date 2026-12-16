@@ -25,6 +25,8 @@ function replica({server={},tables=5,triggers=0,existing=[],sellers=[vendedor],h
         steps.push('reserva');return [existing];
       }
       if(q.includes('FROM vendedores')){
+        assert.doesNotMatch(q,/excluir_informes/i);
+        assert.match(q,/^SELECT id,/);
         assert.match(q,/AS BINARY\)=CAST\(CONVERT\(\? USING utf8mb4\) AS BINARY\)/);
         assert.match(q,/WHERE id=\? OR nombre=\? FOR UPDATE$/);
         assert.deepEqual(params,[nombre,id,nombre]);
@@ -60,9 +62,21 @@ test('Sin identificación positiva exacta ni réplica aislada no se inicia la tr
     assert.deepEqual(steps,[]);
   }
 });
-test('Sólo se registra un vendedor reservado preexistente, único, exacto y excluido de informes',async()=>{
+test('La reserva técnica funciona con ambos modos de informes sin consultar ni modificar el indicador',async()=>{
+  for(const excluir_informes of [0,1]){
+    const row=Object.freeze({...vendedor,excluir_informes});
+    const first=replica({sellers:[row]});
+    assert.equal(await registrarTecnico(first.cx,id),'registrado');
+    assert.deepEqual(first.steps.slice(-2),['insertar','confirmar']);
+    const again=replica({sellers:[row],existing:[reserva]});
+    assert.equal(await registrarTecnico(again.cx,id),'repetido');
+    assert(!again.steps.includes('insertar'));
+    assert.equal(row.excluir_informes,excluir_informes);
+  }
+});
+test('Sólo se registra un vendedor reservado preexistente, único y de nombre exacto',async()=>{
   for(const sellers of [[],[vendedor,vendedor],[{...vendedor,id:902}],[{...vendedor,nombre_exacto:0}],
-    [{...vendedor,excluir_informes:0}],[{...vendedor,excluir_informes:null}]]){
+    [{...vendedor,excluir_informes:0,nombre_exacto:0}]]){
     const {cx,steps}=replica({sellers});
     await assert.rejects(registrarTecnico(cx,id),/vendedor reservado/);
     assert.deepEqual(steps,['aislar','inicio','reserva','vendedor','revertir']);

@@ -5,7 +5,7 @@ import {compareAmount,compareUnits,quickWindow,readQuickSales,type Sale} from '.
 
 type DB=Pick<Pool,'execute'>;
 type Ranking={
-  ordered:GuestProduct[]; ranked:boolean; from:string; through:string;
+  ordered:GuestProduct[]; best:GuestProduct[]; ranked:boolean; from:string; through:string;
   caution:boolean; partial:boolean;
 };
 
@@ -48,12 +48,15 @@ async function rank(db:DB,available:readonly GuestProduct[],grouped:boolean):Pro
   for(const p of available)if(!catalog.has(p.sku))catalog.set(p.sku,p);
   const items=[...catalog.values()];
   const window=quickWindow(Date.now());
-  const fallback=():Ranking=>({ordered:items,ranked:false,...quickWindow(Date.now()),caution:false,partial:false});
+  const fallback=():Ranking=>({ordered:items,best:[],ranked:false,...quickWindow(Date.now()),caution:false,partial:false});
   if(!items.length||items.length!==available.length)return fallback();
   const rows=await readQuickSales(db,[...catalog.keys()],window.from,window.through).catch(()=>[]);
   if(!rows.length)return fallback();
   const sales=new Map(rows.map(row=>[row.sku,row]));
   let ordered=cycle(items,sales);
+  // 1.6.7 · Destacados del conjunto filtrado antes de agrupar. El ciclo
+  // añade al final referencias sin venta, que no deben completar el podio.
+  const best=ordered.slice(0,5).filter(p=>sales.has(p.sku));
   if(grouped){
     // Primero los diseños según la primera aparición global. Dentro de cada
     // diseño se repite 3 + 2 sin consultar el ERP por cada grupo.
@@ -66,7 +69,7 @@ async function rank(db:DB,available:readonly GuestProduct[],grouped:boolean):Pro
     ordered=[...groups.values()].flatMap(group=>cycle(group,sales));
   }
   if(window.through!==quickWindow(Date.now()).through)return fallback();
-  return {ordered,ranked:true,...window,caution:false,partial:rows.some(r=>!r.full)};
+  return {ordered,best,ranked:true,...window,caution:false,partial:rows.some(r=>!r.full)};
 }
 
 export function rankAvailable(db:DB,available:readonly GuestProduct[]):Promise<Ranking>{

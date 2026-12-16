@@ -2,7 +2,9 @@
 // Catálogo de invitados. Ensayo sin dependencias externas ni pedidos nuevos.
 const assert=require('node:assert/strict'),path=require('node:path'),{chromium}=require('playwright');
 const {seed,foto}=require('./silky164.cjs');
-const trace=msg=>console.log('PASS · Silky 1.6.4 · '+msg);
+const trace=msg=>console.log('PASS · Silky 1.6.7 · '+msg);
+const collate=new Intl.Collator('es',{numeric:true,sensitivity:'base'});
+const byModel=(a,b)=>collate.compare(a.brand,b.brand)||collate.compare(a.model,b.model)||collate.compare(a.sku,b.sku);
 
 module.exports=async({pool,origin})=>{
   assert.match(origin,/^https:\/\/127\.0\.0\.1:\d+$/);
@@ -64,6 +66,11 @@ module.exports=async({pool,origin})=>{
     assert.equal(meta.designs.length,10);
     assert.deepEqual(meta.designs.map(d=>d.count).sort((a,b)=>a-b),Object.values(counts).sort((a,b)=>a-b));
     assert.deepEqual(all.products.slice(0,5).map(p=>p.sku),top);
+    assert.deepEqual(meta.best.map(p=>p.sku),top);
+    const displayName=d=>d.title.replace(/^Protector Diseño [0-9]+ - /,'');
+    const alphabetical=[...meta.designs].sort((a,b)=>collate.compare(displayName(a),displayName(b)));
+    assert.deepEqual(await groups.evaluateAll(nodes=>nodes.map(e=>e.dataset.quickDesign)),alphabetical.map(d=>d.key));
+    const selected=p.locator('[data-quick-sku="'+top[0]+'"] input');
     assert.equal(await groups.count(),10);
     assert.equal(await rows.count(),0);
     assert.deepEqual(meta.brands,['Apple','Motorola','Samsung','Xiaomi']);
@@ -83,19 +90,20 @@ module.exports=async({pool,origin})=>{
       assert.deepEqual(ids,opened.products.map(p=>p.sku));
       assert(opened.products.every(p=>p.designKey===d.key));
       assert.equal(opened.next,null);
+      assert.deepEqual(ids,[...opened.products].sort(byModel).map(p=>p.sku));
+      assert.deepEqual(opened.browse.best.map(p=>p.sku),top);
       if(d===meta.designs[0]){
         assert.equal(ids.length,100);
-        assert.deepEqual(ids.slice(0,5),top);
+        assert.notDeepEqual(ids.slice(0,5),top);
         await width(390);
         await capture('31-silky-modelos');
-        const input=rows.first().locator('input');
-        await input.fill('2');await input.press('Enter');
+        await selected.fill('2');await selected.press('Enter');
         assert.deepEqual(await cart(),[{sku:top[0],cantidad:2}]);
       }
       for(const sku of ids){assert(!seen.has(sku)&&sku!==soldOut);seen.add(sku)}
     }
     assert.equal(seen.size,282);
-    trace('Diez grupos desplegados, 282 códigos únicos. Líder agotado excluido. Tres por unidades y dos por facturación en el orden previsto.');
+    trace('Diez grupos desplegados, 282 códigos únicos. Líder agotado excluido. Orden natural de modelos y cinco sugerencias separadas, tres por unidades y dos por facturación.');
     await check(()=>brand.selectOption('Samsung'),171);
     await check(()=>model.selectOption('A20'),2);
     assert.deepEqual((await codes()).sort(),shared);
@@ -134,13 +142,15 @@ module.exports=async({pool,origin})=>{
     assert.deepEqual(listed,seen);
     assert.equal(await button('Ver más productos').count(),0);
     await button('Pedido rápido').click();
-    await check(()=>groups.first().click(),282);
-    assert.equal(await rows.first().locator('input').inputValue(),'2');
+    await check(()=>p.locator('button[data-quick-design="'+meta.designs[0].key+'"]').click(),282);
+    assert.equal(await selected.inputValue(),'2');
     assert.deepEqual(await cart(),[{sku:top[0],cantidad:2}]);
     trace('Las doce páginas de fichas corresponden al mismo surtido. Carrito y cantidades conservados al filtrar y cambiar de vista.');
     await pool.query("UPDATE carrito_invitado_ranking_arm SET verificado=0 WHERE sku LIKE 'SILKY%'");
     const unranked=await find(' A20',2);
     assert.equal(unranked.browse.ranked,false);
+    assert.deepEqual(unranked.browse.best,[]);
+    assert.equal(await p.locator('[data-quick-section=top]').count(),0);
     assert.deepEqual((await codes()).sort(),shared);
     assert.equal(await orders(),start);
     assert.deepEqual(errors,[]);

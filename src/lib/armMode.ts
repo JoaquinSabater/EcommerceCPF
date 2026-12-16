@@ -18,9 +18,12 @@ export async function verifiedArmSeller(db:DB):Promise<number|null>{
   const seller=armSeller();
   if(seller===null)return null;
   await requireGuestLab(db);
+  // 1.6.7 · La visibilidad en informes y las comisiones se resuelven aparte.
+  // La identidad activa es única y debe coincidir con la reserva y la configuración.
   const [rows]=await db.execute<RowDataPacket[]>(
     'SELECT t.vendedor_id FROM carrito_invitado_tecnico t JOIN vendedores v ON v.id=t.vendedor_id '+
-    'WHERE t.id=1 AND t.activo=1 AND v.excluir_informes=1 AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT(\'ARM – Captación Digital\' USING utf8mb4) AS BINARY) AND t.vendedor_id=? FOR SHARE',[seller]);
+    'WHERE t.id=1 AND t.activo=1 AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT(\'ARM – Captación Digital\' USING utf8mb4) AS BINARY) AND t.vendedor_id=? '+
+    'AND NOT EXISTS (SELECT 1 FROM vendedores otro WHERE otro.nombre=v.nombre AND otro.id<>v.id FOR SHARE) FOR SHARE',[seller]);
   if(rows.length!==1||Number(rows[0].vendedor_id)!==seller)reject();
   return seller;
 }

@@ -35,6 +35,10 @@ La última orden prepara y descarta una tienda HTTPS local, ejecuta el recorrido
 
 ## Preparación de la réplica
 
+**1.6.7 · Identidad del ARM.** Conservar el valor de `vendedores.excluir_informes` que use el ERP. La reserva activa debe corresponder al único vendedor con el nombre exacto **ARM – Captación Digital**. El indicador de informes no concede permisos ni determina comisiones. En la muestra descartable, probar con 0 y 1 y contrastar la atribución y los informes por separado.
+
+La barrera conserva el contrato 1510. Ese número por sí solo no acredita la actualización. Preparar una copia limpia con los procedimientos `arm158_firmas` y `arm158_comprobar` y el disparador `arm158_preliminar_i` de esta rama. Las vistas de revisión y pendientes conservan su definición.
+
 1. Preparar una copia nueva y descartable, sin datos personales reales, tareas, TCP ni canales de salida. Verificar que la estructura de referencia coincida con el ERP de prueba. Conservar el control anterior de manera independiente. No cargar los generadores de datos del banco en el ERP.
 2. Seguir la preparación técnica de la 1.5.7 en esta rama. Incluir las tablas de selección, oportunidad y atribución de la rama nueva. `arm_oportunidades` y `arm_cierres` admiten el canal web. Reservar el vendedor técnico antes de instalar la barrera. La variante sin vendedor se prueba en otra base.
 3. Comprobar primero las [condiciones de la réplica](../arm159/LEEME.md). Usar sólo el campo nativo de cada renglón. Si falta, no cambiar la estructura para superar el control.

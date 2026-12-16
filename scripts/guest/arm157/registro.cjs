@@ -26,11 +26,12 @@ async function registrarTecnico(cx,id){
       'La copia ya tiene otra reserva o la reserva fue desactivada');
     // La igualdad según la intercalación detecta colisiones. El cotejo binario
     // exige además la grafía exacta, incluidos los acentos y el guion.
-    const [rows]=await cx.execute(`SELECT id,excluir_informes,
+    // La visibilidad en informes es una decisión del ERP independiente de la reserva.
+    const [rows]=await cx.execute(`SELECT id,
       CAST(CONVERT(nombre USING utf8mb4) AS BINARY)=CAST(CONVERT(? USING utf8mb4) AS BINARY) nombre_exacto
       FROM vendedores WHERE id=? OR nombre=? FOR UPDATE`,[reservado,id,reservado]);
-    assert(rows.length===1&&Number(rows[0].id)===id&&rows[0].nombre_exacto===1&&rows[0].excluir_informes===1,
-      'Falta un vendedor reservado único con el nombre exacto y la exclusión de informes');
+    assert(rows.length===1&&Number(rows[0].id)===id&&rows[0].nombre_exacto===1,
+      'Falta un vendedor reservado único con el nombre exacto');
     // Bloquear también los intervalos vacíos hasta finalizar la reserva.
     for(const tabla of ['clientes','pedido_preliminar','pedidos']){
       const [history]=await cx.execute('SELECT 1 FROM '+tabla+' WHERE vendedor_id=? LIMIT 1 FOR SHARE',[id]);

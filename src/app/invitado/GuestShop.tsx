@@ -2,7 +2,7 @@
 import {PackPrice,Price,RateNotice} from './GuestMoney';
 import GuestCheckout from './GuestCheckout';
 import {useGuestAccount} from './GuestAccount';
-import {pendingNotice,pendingRequest,type Progress} from './pendingRequest';
+import {bridgeEnabled,bridgeRecovery,bridgeRequest,bridgeConfirmRejected,pendingNotice,pendingRequest,type Progress} from './pendingRequest';
 import {useState,useMemo,useEffect,useRef} from 'react';
 import {Check,ChevronRight,Expand,LayoutGrid,List,LockKeyhole,Minus,Package,Plus,Search,ShoppingBag,Trash2,X} from 'lucide-react';
 import type {GuestProduct} from '@/lib/guestCatalog';
@@ -12,6 +12,7 @@ import QuickList from './QuickList';
 import {BrowseSummary,clearChoice,DesignBrowser,FilterBar} from './DesignBrowser';
 import {QuickAdvice,QuickProgress} from './QuickAdvice';
 import GuestDesigns from './GuestDesigns';
+import {commercialName,compareDesign} from '@/lib/guestAlphabet';
 import {useGuestResults} from './useGuestResults';
 import styles from './guest.module.css';
 
@@ -97,6 +98,8 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const [guestOrder,markGuest]=useState(false);
   const [stage,setStage]=useState<Progress>();
   const recovery=key+'.guest';
+  const bridge=guestMode&&bridgeEnabled();
+  const [bridgeBlocked,blockBridge]=useState(false);
   const [legacy,products]=useState<GuestProduct[]>([]);
   const [legacyLoad,status]=useState<'loading'|'loaded'|'failed'>('loading');
   const [retry,reload]=useState(0);
@@ -124,6 +127,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const locked=useRef(false);
   const container=useRef<HTMLElement>(null);
   const account=useGuestAccount(!demo&&process.env.NEXT_PUBLIC_GUEST_ACCOUNT_V165==='1',(signed,resume)=>{
+    if(bridgeBlocked)return;
     preview(null);say('');report([]);
     if(!signed){done(null);setStage(undefined);open(false);return}
     if(resume){
@@ -138,7 +142,17 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
       const saved=readCart(key);
       store(saved??fresh());
       const previous=guestMode?sessionStorage.getItem(recovery):null;
-      if(previous&&(!saved||saved.cartId===previous)&&/^[0-9a-f]{32}$/.test(previous)){
+      const pending=bridgeRecovery(sessionStorage,recovery,bridge);
+      if(pending.kind!=='none'){
+        open(true);blockBridge(true);
+        if(pending.kind==='status'){
+          wait(true);locked.current=true;
+          void bridgeRequest({source:'web',action:'guestStatus',cartId:pending.id},sessionStorage,recovery)
+            .then(d=>guestDone(d.orderId,{...d,priorGuest:d.priorGuest===true||!!saved&&saved.cartId!==pending.id}))
+            .catch(()=>say('No pudimos verificar el último envío. Consultanos por WhatsApp antes de repetir el pedido.'))
+            .finally(()=>{wait(false);locked.current=false});
+        }else say('Hay un envío anterior que requiere verificación. Consultanos por WhatsApp antes de hacer otro pedido.');
+      }else if(previous&&(!saved||saved.cartId===previous)&&/^[0-9a-f]{32}$/.test(previous)){
         open(true);wait(true);locked.current=true;
         void pendingRequest({source:'web',cartId:previous,items:[],action:'guestStatus'}).then(d=>{
           if(Number.isSafeInteger(d.orderId)&&d.orderId>0)guestDone(d.orderId,d);
@@ -147,16 +161,16 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
           .finally(()=>{wait(false);locked.current=false});
       }
       if(!saved) sessionStorage.removeItem(key);
-      if(saved && sessionStorage.getItem(key+'.pending')===saved.cartId){
+      if(pending.kind==='none'&&saved && sessionStorage.getItem(key+'.pending')===saved.cartId){
         setRecheck(true);open(true);
         say('El envío anterior quedó sin respuesta. Verificá el estado antes de editar o confirmar.');
       }
-      if(saved && new URLSearchParams(location.search).get('revisar')==='1') startReview.current=true;
+      if(pending.kind==='none'&&saved && new URLSearchParams(location.search).get('revisar')==='1') startReview.current=true;
     }catch{store(fresh());storage(false)}
     function returned(event:PageTransitionEvent){if(event.persisted) location.reload()}
     window.addEventListener('pageshow',returned);
     return ()=>window.removeEventListener('pageshow',returned);
-  },[key,guestMode,recovery]);
+  },[key,guestMode,recovery,bridge]);
   const advanced=smart&&!demo;
   const quickEnabled=advanced&&process.env.NEXT_PUBLIC_GUEST_QUICK_V160==='1';
   const [fast,setFast]=useState(false);
@@ -166,7 +180,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   const explore=quickEnabled&&process.env.NEXT_PUBLIC_GUEST_BROWSE_V164==='1';
   const [choice,pick]=useState(clearChoice);
   const result=useGuestResults(advanced,cart,filter,subcategory,kind,retry,designs?design:'',
-    explore,choice.brand,choice.model,fast?choice.expanded:'');
+    explore,choice.brand,choice.model,fast?choice.expanded:'',fast?choice.focused:'');
   const info=explore&&result.load!=='failed'?result.browse:undefined;
   const grouped=!!(fast&&info&&info.total>24);
   const quick=quickEnabled?result.quick:undefined;
@@ -231,7 +245,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     }catch{storage(false)}
   }
   function change(sku:string,cantidad:number) {
-    if(locked.current||uncertain||recheck||!cart||review) return;
+    if(locked.current||bridgeBlocked||uncertain||recheck||!cart||review) return;
     function invalid(message:string){
       if(detail)warnDetail(message);
       else{say(message);open(true)}
@@ -254,7 +268,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   async function submit(action:'revisar'|'confirmar',simLogin=false) {
     // Al recuperar un envío, la revisión autenticada puede llegar antes del catálogo.
     // La confirmación siempre exige esa revisión y revalida todas las líneas en servidor.
-    if(!cart||!units||locked.current||(action==='revisar'&&!recheck&&cannotReview))return;
+    if(!cart||!units||locked.current||bridgeBlocked||(action==='revisar'&&!recheck&&cannotReview))return;
     if(cart.until<=Date.now()&&!uncertain&&!recheck){
       setUndo(null);preview(null);save(fresh());say('La selección de esta pestaña venció a las 24 horas.');return;
     }
@@ -355,11 +369,11 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
       set={n=>change(p.sku,n)}/>;
   }
   useEffect(()=>{
-    if(!cart?.items.length || recheck || uncertain || busy) return;
+    if(!cart?.items.length || recheck || uncertain || busy || bridgeBlocked) return;
     const expire=()=>{setUndo(null);preview(null);save(fresh());say('El carrito venció después de 24 horas en esta pestaña.')};
     const timeout=window.setTimeout(expire,Math.max(0,cart.until-Date.now()));
     return ()=>window.clearTimeout(timeout);
-  },[cart,uncertain,recheck,busy]);
+  },[cart,uncertain,recheck,busy,bridgeBlocked]);
   useEffect(()=>{
     const viewport=window.matchMedia('(max-width: 900px)');
     const refresh=()=>version(v=>v+1);
@@ -367,15 +381,24 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     return ()=>viewport.removeEventListener('change',refresh);
   },[]);
   const refreshing=advanced&&(load==='loading'||result.loadingNew);
-  const frozen=busy||!!review||uncertain||recheck||refreshing;
+  const frozen=busy||bridgeBlocked||!!review||uncertain||recheck||refreshing;
   const offers=new Map(issues.filter(d=>d.offered!=null).map(d=>[d.sku,d.offered!]));
   const adjusted=lines.map(l=>({...l,cantidad:Math.min(l.cantidad,offers.get(l.sku)??l.cantidad)})).filter(l=>l.cantidad>0);
   const priceSummary=review?money(review.totalCents):advanced&&(cannotReview||(issues.length>0&&refreshing))?'A verificar':priced?money(amount):'Al ingresar';
   const progress=!account.active&&quick&&priced&&!cannotReview&&!issues.length&&!frozen&&!order&&units>0?quick:undefined;
   const count=units.toLocaleString('es-AR')+(units===1?' unidad':' unidades');
-  const carousel=designs&&subcategory&&<GuestDesigns key={subcategory} options={result.designs}
-    value={design} onChange={d=>{pick(clearChoice);setDesign(d)}} pending={load!=='loaded'}/>;
-  const variants=quickEnabled&&fast&&<QuickList rows={filtered} lines={lines} nested={grouped}
+  // En pedido rápido la tira y el selector comparten una sola identidad de diseño.
+  const fastBrowse=fast&&explore;
+  const currentDesign=fastBrowse?choice.focused:design;
+  const strip=useMemo(()=>fastBrowse?[...result.designs].sort((a,b)=>
+    compareDesign({...a,category:subcategory},{...b,category:subcategory})):result.designs,
+    [result.designs,fastBrowse,subcategory]);
+  const carousel=designs&&subcategory&&<GuestDesigns key={subcategory} options={strip}
+    value={currentDesign} onChange={d=>{
+      if(fastBrowse)pick({...clearChoice,focused:d,expanded:d});
+      else{pick(clearChoice);setDesign(d)}
+    }} pending={load!=='loaded'}/>;
+  const variants=quickEnabled&&fast&&<QuickList rows={filtered} lines={lines} nested={grouped} alphabet={!!info}
     controls={(p,n)=><fieldset disabled={frozen||!cart}>{stepper(p,n,true)}</fieldset>}
     inspect={(p,opener)=>{warnDetail('');inspect({sku:p.sku,opener})}}/>;
   const invalidNotice=invalidCodes.length>0&&<div role="alert" className="notice">
@@ -384,15 +407,30 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
   </div>;
   function guestDone(id:number,next?:Progress){
     setStage(next);
-    markGuest(true);done(id);preview(null);setUndo(null);save(fresh());say('');checkout(false);open(true);
+    markGuest(true);done(id);preview(null);setUndo(null);
+    if(bridge&&next?.priorGuest)say('Encontramos un pedido anterior. Conservamos tu selección actual sin enviarla.');
+    else{save(fresh());say('')}
+    if(bridge){
+      try{sessionStorage.removeItem(recovery+'.bridge167');blockBridge(false)}catch{storage(false)}
+    }
+    checkout(false);open(true);
   }
   if(guestMode&&guestForm&&cart)return <>{account.dialog}<GuestCheckout
-    onLogin={account.enabled?cuit=>account.enter(cuit):undefined}
+    bridge={bridge}
+    onLogin={account.enabled&&!bridgeBlocked?cuit=>account.enter(cuit):undefined}
     basket={cart.items}
     request={async body=>{
       if(cart.until<=Date.now()&&body.action!=='guestStatus')throw Object.assign(Error(),{code:'EXPIRED'});
-      if(body.action==='guestConfirm')sessionStorage.setItem(recovery,cart.cartId);
-      const data=await pendingRequest({...body,source:'web',cartId:cart.cartId,items:cart.items});
+      const input={...body,source:'web',cartId:cart.cartId,items:cart.items};
+      if(body.action==='guestConfirm'){
+        if(bridge)blockBridge(true);
+        else sessionStorage.setItem(recovery,cart.cartId);
+      }
+      const data=bridge?await bridgeRequest(input,sessionStorage,recovery).catch(error=>{
+        if(body.action==='guestConfirm'&&bridgeConfirmRejected(error?.code))blockBridge(false);
+        else if(body.action==='guestReview'&&['REVIEW','USED'].includes(error?.code))blockBridge(true);
+        throw error;
+      }):await pendingRequest(input);
       if(body.action==='stockApply'){
         setUndo(cart.items);save({...cart,items:data.items});sessionStorage.removeItem(recovery);
       }
@@ -405,7 +443,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
     <header><div className="wrap top">
       <div className="brand"><img alt="" src="/logo_orange_on_transparent.png"/><strong>cellphonefree</strong></div>
       <span className="mode">{review?'Revisión del pedido':'Tienda mayorista'}</span>
-      {account.button(busy||uncertain)}
+      {account.button(busy||uncertain||bridgeBlocked)}
       <button className="bag" aria-label="Abrir carrito" onClick={()=>{open(true);if(window.matchMedia("(min-width: 901px)").matches)container.current?.scrollIntoView({block:"nearest"})}}><ShoppingBag size={19}/>Carrito <b>{units}</b></button>
     </div></header>
     <div className="wrap layout">
@@ -415,14 +453,14 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
           <p>Primera compra desde <Price cents={20000} short inline/> en mercadería. {!fast&&(guestMode?'Podés enviar tu pedido como invitado.':'Solo necesitás una cuenta habilitada para confirmar.')}</p>}
         {!demo&&!drawer&&<RateNotice refreshKey={review?.expires}/>}
         {quickEnabled&&<div className={styles.view} role="group" aria-label="Vista del catálogo">
-          <button type="button" aria-pressed={!fast} onClick={()=>{setFast(false);pick({...choice,expanded:''})}}><LayoutGrid size={17}/>Ver productos</button>
-          <button type="button" aria-pressed={fast} onClick={()=>setFast(true)}><List size={18}/>Pedido rápido</button>
+          <button type="button" aria-pressed={!fast} onClick={()=>{if(fastBrowse&&subcategory&&designs)setDesign(choice.focused);setFast(false);pick({...choice,expanded:'',focused:''})}}><LayoutGrid size={17}/>Ver productos</button>
+          <button type="button" aria-pressed={fast} onClick={()=>{if(!fast&&explore&&design){pick({...choice,focused:design,expanded:design});setDesign('')}setFast(true)}}><List size={18}/>Pedido rápido</button>
         </div>}
         <label className="search"><Search size={21}/><input type="search" placeholder="Buscar por producto, marca, modelo o código" aria-label="Buscar artículos"
           maxLength={120} value={filter} onChange={e=>{search(e.target.value);setKind('');pick(clearChoice);limit(24)}}/></label>
         <div className="filters" role="group" aria-label="Filtrar por subcategoría">{['',...groups].map(g=><button key={g} aria-pressed={subcategory===g} onClick={()=>{choose(g);setDesign('');setKind('');pick(clearChoice);limit(24)}}>{g||'Todos'}</button>)}</div>
-        {fast&&carousel?(result.designs.length>0||design?<details className={styles.designFilter} key={subcategory}>
-          <summary>Diseño · {design?result.designs.find(d=>d.key===design)?.title??'Revisar filtro':'Todos ('+result.designs.length+')'}</summary>
+        {fast&&carousel?(strip.length>0||currentDesign?<details className={styles.designFilter} key={subcategory}>
+          <summary>Fotos por diseño · {currentDesign?commercialName(strip.find(d=>d.key===currentDesign)?.title??'Revisar filtro'):'Todos ('+strip.length+')'}</summary>
           {carousel}
         </details>:null):carousel}
         {advanced&&result.options.length>0&&<div className="clarify">
@@ -430,15 +468,15 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
           <div className="filters">{result.options.map(k=><button key={k} onClick={()=>{pick(clearChoice);setKind(k)}}>{k==='camara'?'Cámara':k==='pantalla'?'Pantalla':'Funda'}</button>)}</div>
         </div>}
         {advanced&&kind&&<button className="link" onClick={()=>{pick(clearChoice);setKind('')}}>{kind==='camara'?'Cámara':kind==='pantalla'?'Pantalla':'Funda'} · Cambiar tipo</button>}
-        {info&&!!(info.total||choice.brand||choice.model)&&<FilterBar info={info} choice={choice} change={pick} waiting={refreshing}/>}
+        {info&&!!(info.total||choice.brand||choice.model||choice.focused)&&<FilterBar fast={fast} info={info} choice={choice} change={pick} waiting={refreshing}/>}
         {advanced&&result.updated&&<p role="status">El catálogo se actualizó. Conservamos tu selección y volvimos al inicio.</p>}
         {invalidNotice}
-        {quick&&<QuickAdvice data={quick} catalog={byCode} lines={lines} disabled={frozen||!cart}
-          specific={!!(filter.trim()||design||kind||choice.brand||choice.model||choice.expanded)}
+        {quick&&<QuickAdvice data={quick} featured={fast?info:undefined} catalog={byCode} lines={lines} disabled={frozen||!cart}
+          specific={!!(filter.trim()||design||kind||choice.brand||choice.model||choice.expanded||choice.focused)}
           add={p=>change(p.sku,p.step)}/>}
         <div className="found" aria-live="polite">{info?
-          (refreshing?'Cargando…':<BrowseSummary info={info} shown={filtered.length} grouped={grouped}/>):<>
-          {advanced&&result.more?'Mostrando ':''}{filtered.length} {filtered.length===1?'producto':'productos'}{load==='loading'?' · Cargando…':''}
+          (refreshing?'Cargando…':<BrowseSummary fast={fast} info={info} shown={filtered.length} grouped={grouped}/>):<>
+          {advanced&&result.more?'Vista parcial · ':''}{filtered.length} {filtered.length===1?'producto':'productos'}{load==='loading'?' · Cargando…':''}
           {quickEnabled&&fast&&filtered.length>0&&<small> · Ingresá cantidades por modelo</small>}</>}</div>
         {load==='failed'&&<p role="alert">No pudimos completar el catálogo. <button className="link" onClick={()=>reload(n=>n+1)}>Reintentar</button></p>}
         {load==='loaded'&&!filtered.length&&(!advanced||!result.options.length)&&<p>
@@ -476,6 +514,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
         {!local&&<p role="alert">Tu navegador no permite guardar la selección. Habilitá el almacenamiento antes de salir.</p>}
         {advanced&&undo&&!frozen&&<button className="link" onClick={()=>{if(locked.current)return;save({...fresh(),items:undo});setUndo(null);say('');reload(n=>n+1)}}>Deshacer último cambio</button>}
         {notice&&<div className="notice" role="alert">{notice}</div>}
+        {bridgeBlocked&&bridge&&!busy&&<button className="link" onClick={()=>location.reload()}>Volver a verificar el envío</button>}
         {invalidNotice}
         {(uncertain||recheck)&&!demo&&<a className="link" href="/admin/pedidos">Consultar Mis pedidos</a>}
         {order?<div className="empty" role="status"><Check size={33}/><h3>{demo?'Prueba completada':(guestOrder?'Pedido preliminar · Nº ':'Pedido recibido · Nº ')+order}</h3>
@@ -483,7 +522,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
           {guestOrder&&process.env.NEXT_PUBLIC_GUEST_NOTICES_V163==='1'&&
             (stage?.stage==='pending'?<small>Al habilitar tu cuenta, revisá el correo para crear tu contraseña.</small>:
               ['approved','partial','processed'].includes(stage?.stage??'')&&<a className="link" href="/invitado/activar">Consultar Mis pedidos</a>)}
-          <button className="link" onClick={()=>{if(guestOrder)sessionStorage.removeItem(recovery);markGuest(false);done(null);open(false)}}>Volver a la tienda</button></div>:
+          <button className="link" onClick={()=>{if(guestOrder&&!bridge)sessionStorage.removeItem(recovery);if(bridge)say('');markGuest(false);done(null);open(false)}}>Volver a la tienda</button></div>:
         !units?<div className="empty"><ShoppingBag size={35}/><h3>Tu carrito está vacío</h3><p>Agregá un artículo para empezar.</p></div>:
         <>
           <div className="summary" aria-live="polite">{lines.length} {lines.length===1?'artículo':'artículos'} · {count}</div>
@@ -511,10 +550,10 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
           {missing&&!review&&!recheck&&load==='loaded'&&<p role="alert">{guestMode&&process.env.NEXT_PUBLIC_GUEST_STOCK_V162==='1'?'Al comprar como invitado podés revisar los faltantes.':'Quitá los artículos que ya no están disponibles para continuar.'}</p>}
           <div className="total"><span>Subtotal</span><b>{priceSummary}</b></div>
           {progress&&<QuickProgress amount={amount} minimum={progress.minimumCents} benefits={progress.benefits}/>}
-          {recheck?<button disabled={busy} className="action" onClick={()=>submit('revisar')}>Verificar envío anterior</button>:review?<><p>Precios con IVA incluido. Envío aparte. Confirmar envía un pedido preliminar y no genera un cobro.</p>
+          {recheck?<button disabled={busy||bridgeBlocked} className="action" onClick={()=>submit('revisar')}>Verificar envío anterior</button>:review?<><p>Precios con IVA incluido. Envío aparte. Confirmar envía un pedido preliminar y no genera un cobro.</p>
             {review.minimumCents>review.totalCents&&<p className="notice">Te faltan <Price cents={review.minimumCents-review.totalCents} inline/> para el mínimo de <Price cents={review.minimumCents} inline/>.</p>}
             {!review.canConfirm&&<p>La tienda está en modo de prueba. El envío está deshabilitado.</p>}
-            <button className="action" disabled={busy||!review.canConfirm||review.minimumCents>review.totalCents} onClick={()=>submit('confirmar')}>
+            <button className="action" disabled={busy||bridgeBlocked||!review.canConfirm||review.minimumCents>review.totalCents} onClick={()=>submit('confirmar')}>
               {busy?'Verificando…':uncertain?'Comprobar envío':demo?'Simular confirmación':'Confirmar pedido'}<Check size={19}/></button>
             <button className="edit" disabled={busy||uncertain} onClick={()=>{preview(null);say('');open(false)}}>Volver a editar</button></>:
             demo&&logged?<><p>En la tienda ingresarías con tu cuenta habilitada. Podés simular ese paso sin usar datos personales.</p>
@@ -522,11 +561,11 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
               <button className="edit" onClick={()=>{login(false);open(false)}}>Seguir eligiendo</button></>:
             <><p>Precios con IVA incluido. Envío aparte. Agregar productos no reserva stock.</p>
               {guestMode&&!account.active&&<button className="action" disabled={!account.ready||frozen||!local||(process.env.NEXT_PUBLIC_GUEST_STOCK_V162==='1'?invalidCodes.length>0||load==='failed':cannotReview)} onClick={()=>checkout(true)}>Comprar como invitado</button>}
-              <button className="action" disabled={!account.ready||busy||uncertain||cannotReview||refreshing}
+              <button className="action" disabled={!account.ready||busy||bridgeBlocked||uncertain||cannotReview||refreshing}
                 onClick={()=>account.enabled&&!account.active?account.enter():submit('revisar')}>
                 {busy?'Revisando…':guestMode&&!account.active?'Ya tengo cuenta':'Revisar para confirmar'}<ChevronRight size={19}/></button>
               <div className="privacy"><LockKeyhole size={14}/>Guardado en esta pestaña hasta 24 h.</div>
-              <button className="edit" disabled={busy||uncertain} onClick={()=>{if(advanced)setUndo(lines);save(fresh());say('');login(false)}}>Vaciar carrito</button></>}
+              <button className="edit" disabled={busy||uncertain||bridgeBlocked} onClick={()=>{if(advanced)setUndo(lines);save(fresh());say('');login(false)}}>Vaciar carrito</button></>}
         </>}
       </aside>
     </div>

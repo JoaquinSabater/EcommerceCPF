@@ -51,7 +51,10 @@ module.exports=async(pool,load)=>{
     process.env.GUEST_ARM_WITHOUT_SELLER_V156='1';
     assert.equal(await grant(8),'retenida');
     delete process.env.GUEST_ARM_WITHOUT_SELLER_V156;
-    assert.equal(await grant(9),'verificada');
+    await sql("UPDATE vendedores SET nombre='ARM – Captacion Digital' WHERE id=77");
+    assert.equal(await grant(9),'retenida');
+    await sql("UPDATE vendedores SET nombre='ARM – Captación Digital' WHERE id=77");
+    assert.equal(await grant(10),'verificada');
     await assert.rejects(reviewGuest(pool,37,request(),rules),{code:'ACCOUNT'});
     console.log('PASS · ID reservado fuera del canal humano incluso desactivado. Dictamen técnico sólo con coincidencia exacta.');
     const body=request();
@@ -64,9 +67,9 @@ module.exports=async(pool,load)=>{
       await assert.rejects(confirm(ticket),{code:'ACCOUNT'});
     }
     process.env.GUEST_ARM_SELLER_ID_V157='77';
-    await sql('UPDATE vendedores SET excluir_informes=0 WHERE id=77');
+    await sql("UPDATE vendedores SET nombre='ARM – Captacion Digital' WHERE id=77");
     await assert.rejects(confirm(ticket),{code:'ACCOUNT'});
-    await sql('UPDATE vendedores SET excluir_informes=1 WHERE id=77');
+    await sql("UPDATE vendedores SET nombre='ARM – Captación Digital' WHERE id=77");
     await sql('UPDATE carrito_invitado_tecnico SET activo=0 WHERE id=1');
     await assert.rejects(confirm(ticket),{code:'ACCOUNT'});
     await sql('UPDATE carrito_invitado_tecnico SET activo=1 WHERE id=1');
@@ -81,8 +84,10 @@ module.exports=async(pool,load)=>{
     const [x,y]=await Promise.all([confirm(ticket),confirm(ticket)]);
     assert.equal(x.orderId,y.orderId);assert.notEqual(x.repeated,y.repeated);assert.equal(updates,1);
     assert.deepEqual(await sql('SELECT vendedor_id FROM pedido_preliminar WHERE cliente_id=37'),[{vendedor_id:77}]);
+    assert.deepEqual(await sql('SELECT vendedor_id FROM clientes WHERE id=37'),[{vendedor_id:77}]);
+    assert.deepEqual(await sql('SELECT excluir_informes FROM vendedores WHERE id=77'),[{excluir_informes:1}]);
     await assert.rejects(review(),{code:'ACCOUNT'});
-    console.log('PASS · Con vendedor obligatorio, dos confirmaciones simultáneas generaron un preliminar y un registro técnico.');
+    console.log('PASS · Dos confirmaciones simultáneas generaron un preliminar y un registro técnico. ARM conserva vendedor e indicador en 1.');
   }finally{
     cx.release();
     for(const k of ['GUEST_ARM_V156','GUEST_ARM_WITHOUT_SELLER_V156','GUEST_ARM_TECHNICAL_V157','GUEST_ARM_SELLER_ID_V157'])delete process.env[k];

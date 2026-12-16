@@ -47,7 +47,7 @@ async function registrarPrimera(cx,d){
       assert(positive(d.comprobada)&&d.comprobada<=now&&positive(d.vence)&&d.vence>now&&d.vence-d.comprobada<=7200000);
       if(vendedor_id!==null){
         const [rows]=await cx.execute('SELECT t.id FROM carrito_invitado_tecnico t JOIN vendedores v ON v.id=t.vendedor_id '+
-          'WHERE t.id=1 AND t.activo=1 AND v.excluir_informes=1 AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT(\'ARM – Captación Digital\' USING utf8mb4) AS BINARY) AND t.vendedor_id=? FOR SHARE',[vendedor_id]);
+          'WHERE t.id=1 AND t.activo=1 AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT(\'ARM – Captación Digital\' USING utf8mb4) AS BINARY) AND t.vendedor_id=? AND NOT EXISTS (SELECT 1 FROM vendedores otro WHERE otro.nombre=v.nombre AND otro.id<>v.id FOR SHARE) FOR SHARE',[vendedor_id]);
         assert.equal(rows.length,1);
       }
       if(previous.length){

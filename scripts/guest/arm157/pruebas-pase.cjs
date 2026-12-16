@@ -34,8 +34,6 @@ module.exports=async(pool,load)=>{
   const series=ref(),subject=ref(),capture={prospectId:501,commerce:ref(),origin:'web',originRef:ref()};
   try{
     await sql("INSERT INTO vendedores(id,nombre,excluir_informes) VALUES(901,'ARM – Captación Digital',0)");
-    await assert.rejects(registrarTecnico(cx,901));
-    await sql('UPDATE vendedores SET excluir_informes=1 WHERE id=901');
     assert.equal(await registrarTecnico(cx,901),'registrado');
     assert.equal(await registrarTecnico(cx,901),'repetido');
     await assert.rejects(registrarTecnico(cx,1));
@@ -49,7 +47,14 @@ module.exports=async(pool,load)=>{
     process.env.GUEST_ARM_SELLER_ID_V157='1';
     await assert.rejects(registrarAlta(cx,ficha,alta));
     process.env.GUEST_ARM_SELLER_ID_V157='901';
+    await sql('UPDATE carrito_invitado_tecnico SET activo=0 WHERE id=1');
+    await assert.rejects(registrarAlta(cx,ficha,alta),/Falta habilitación/);
+    await sql('UPDATE carrito_invitado_tecnico SET activo=1 WHERE id=1');
+    await sql("UPDATE vendedores SET nombre='ARM – Captacion Digital' WHERE id=901");
+    await assert.rejects(registrarAlta(cx,ficha,alta),/Falta habilitación/);
+    await sql("UPDATE vendedores SET nombre='ARM – Captación Digital' WHERE id=901");
     assert.equal(await registrarAlta(cx,ficha,alta),'registrada');
+    assert.equal((await one('SELECT excluir_informes FROM vendedores WHERE id=901')).excluir_informes,0);
   }finally{cx.release()}
   await tx(c=>bindOpportunity(c,series,subject,41));
   await assert.rejects(crearPedidoPreliminar(41,[{codigo_interno:'TEST0003',precio:2,cantidad:100}]),{code:'ACCOUNT'});
@@ -85,7 +90,9 @@ module.exports=async(pool,load)=>{
   await classify(2,'conflicto');await expect('pendiente');
   await classify(3,'operativa');await expect('digital');
   await classify(4,'autonoma');await expect('digital');
-  console.log('PASS · Reserva, alta, bloqueo de carrito común, Mis pedidos, vendedor del definitivo y asistencia comercial en revisión.');
+  assert.deepEqual(await one('SELECT vendedor_id FROM clientes WHERE id=41'),{vendedor_id:901});
+  assert.equal((await one('SELECT excluir_informes FROM vendedores WHERE id=901')).excluir_informes,0);
+  console.log('PASS · ARM con informes activos. Reserva y alta requieren ID activo y nombre exacto. Sin comisión, reasignación ni cambio de informes.');
   const movement=(kind,cents,uid=ref())=>sql('INSERT INTO arm_aplicaciones VALUES(?,?,810,?,?)',[uid,ref(),kind,cents]);
   const m=ref();
   await movement('despacho',12000,m);

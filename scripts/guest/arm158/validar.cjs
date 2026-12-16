@@ -15,6 +15,15 @@ async function entorno(cx){
   assert(/^(cpf_carrito_ensayo|(?:prueba|tienda)_[0-9a-f]{16})$/.test(s.db)&&
     Number(s.offline)===1&&['OFF','DISABLED'].includes(s.eventos)&&/^8\./.test(s.motor),'Sólo réplica aislada');
 }
+// 1.6.7 · El indicador de informes pertenece al ERP. La identidad depende de la
+// reserva activa, la grafía exacta y la ausencia de otro vendedor homónimo.
+async function verificarTecnico(cx){
+  const [[reserved]]=await cx.query(`SELECT COUNT(*) n FROM carrito_invitado_tecnico t JOIN vendedores v ON v.id=t.vendedor_id
+    WHERE t.id=1 AND t.activo=1 AND t.vendedor_id>0
+      AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT('ARM – Captación Digital' USING utf8mb4) AS BINARY)
+      AND NOT EXISTS (SELECT 1 FROM vendedores otro WHERE otro.nombre=v.nombre AND otro.id<>v.id)`);
+  assert.equal(Number(reserved.n),1,'Revisar reserva activa, identidad exacta y unicidad del vendedor técnico');
+}
 async function instalarBloqueo(cx,sembrarAnterior){
   await entorno(cx);
   const [[count]]=await cx.query('SELECT COUNT(*) n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()');
@@ -25,9 +34,7 @@ async function instalarBloqueo(cx,sembrarAnterior){
      'carrito_invitado_tecnico','carrito_invitado_publicacion','vendedores','articulos','items','item_detalle','subcategorias')`);
   assert.equal(Number(table.n),12,'Faltan tablas de ensayo InnoDB');
   await cx.query('SELECT pedido_preliminar_id,pedido_id FROM pedido_preliminar_detalle LIMIT 0');
-  const [[reserved]]=await cx.query(`SELECT COUNT(*) n FROM carrito_invitado_tecnico t JOIN vendedores v ON v.id=t.vendedor_id
-    WHERE t.id=1 AND t.activo=1 AND v.excluir_informes=1`);
-  assert.equal(Number(reserved.n),1,'Reservar primero el identificador técnico');
+  await verificarTecnico(cx);
   const [[prev]]=await cx.query('SELECT COUNT(*) n FROM arm_solicitudes');
   assert.equal(Number(prev.n),0,'Instalar la barrera antes de aceptar solicitudes');
   if(sembrarAnterior){
@@ -192,5 +199,5 @@ async function main(){
   try{process.stdout.write(JSON.stringify(await command(cx,input),null,2)+'\n')}
   finally{await cx.end()}
 }
-module.exports={instalarBloqueo,validar,listar,ver,corregir};
+module.exports={verificarTecnico,instalarBloqueo,validar,listar,ver,corregir};
 if(require.main===module)main().catch(()=>{console.error('No se pudo confirmar el resultado del ensayo. Revisar la solicitud y el rol.');process.exitCode=1});

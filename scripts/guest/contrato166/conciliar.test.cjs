@@ -94,3 +94,31 @@ test('dos recompras no comparten acuse, operación, preliminar ni identificador 
   b.evidencia.avisos[1].entrega = a.evidencia.avisos[0].entrega;
   assert.throws(() => conciliar([a,b]), /ENTREGA/);
 });
+
+const {verificarLote}=require('./lote167.cjs');
+function muestra167(valor){
+  return [false,true].flatMap(tecnico=>['web','whatsapp'].map((canal,i)=>{
+    const c=caso(tecnico,canal,10+2*Number(tecnico)+i);
+    if(tecnico){
+      c.esperado.cliente=c.evidencia.preliminares[0].cliente=c.evidencia.acuses[0].cliente=38;
+      Object.assign(c.evidencia,{informesAntes:valor,informesDespues:valor});
+    }
+    return c;
+  }));
+}
+for(const informe of [0,1])test('1.6.7 · cuatro recompras sin cambiar el indicador '+informe,()=>{
+  assert.deepEqual(verificarLote(muestra167(informe)),{preliminares:4,acuses:4,avisos:8,informe});
+});
+for(const [nombre,cambio,motivo] of [
+  ['cambio de informes',c=>c[2].evidencia.informesDespues=1,/CAMBIO_INFORMES/],
+  ['dato sin verificar',c=>delete c[3].evidencia.informesAntes,/CAMBIO_INFORMES/],
+  ['falta un canal',c=>c[3].esperado.canal='web',/CANAL_REPETIDO/],
+  ['comisión del técnico',c=>c[3].evidencia.comisionesArm=1,/ATRIBUCION/],
+  ['venta digital como humana',c=>c[2].evidencia.ventasHumanasArm=1,/ATRIBUCION/],
+  ['dos cuentas ARM',c=>c[3].esperado.cliente=c[3].evidencia.preliminares[0].cliente=c[3].evidencia.acuses[0].cliente=39,/IDENTIDAD_ARM/],
+  ['mismo cliente con dos vendedores',c=>c[0].esperado.cliente=c[0].evidencia.preliminares[0].cliente=c[0].evidencia.acuses[0].cliente=38,/CAMBIO_TITULAR/]
+])test('1.6.7 · retener la corrida por '+nombre,()=>{
+  const datos=muestra167(0);
+  cambio(datos);
+  assert.throws(()=>verificarLote(datos),motivo);
+});

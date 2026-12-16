@@ -16,7 +16,7 @@ module.exports=async(pool,load)=>{
   await sembrar(pool);
   const ddl=stmt=>pool.query(stmt);
   await ddl('ALTER TABLE vendedores ADD nombre VARCHAR(80), ADD excluir_informes TINYINT DEFAULT 0');
-  await sql("INSERT INTO vendedores(id,nombre,excluir_informes) VALUES (77,'ARM – Captación Digital',1)");
+  await sql("INSERT INTO vendedores(id,nombre,excluir_informes) VALUES (77,'ARM – Captación Digital',0)");
   await sql('INSERT INTO carrito_invitado_tecnico (id,vendedor_id,activo) VALUES (1,77,1)');
   await sql('UPDATE clientes SET vendedor_id=77 WHERE id=38');
   await sql('UPDATE pedidos SET vendedor_id=77 WHERE id=801 AND cliente_id=38');
@@ -108,7 +108,20 @@ module.exports=async(pool,load)=>{
   assert.deepEqual(await state(),after);
   console.log('PASS · Revisión y cierre recuperan el primer acuse aun después del segundo. La misma referencia con cantidades distintas queda rechazada.');
 
+  assert.deepEqual(await sql('SELECT excluir_informes FROM vendedores WHERE id=77'),[{excluir_informes:0}]);
+  // El ajuste de informes no habilita ni revoca una cuenta.
+  await sql('UPDATE vendedores SET excluir_informes=1 WHERE id=77');
+  assert.deepEqual(await review(first.selection),{recovered:true,orderId:first.orderId});
   const third=await ready();
+  await sql('UPDATE vendedores SET excluir_informes=0 WHERE id=77');
+  await sql('UPDATE carrito_invitado_tecnico SET activo=0 WHERE id=1');
+  await assert.rejects(confirm(third.ticket),{code:'ACCOUNT'});
+  await sql('UPDATE carrito_invitado_tecnico SET activo=1 WHERE id=1');
+  await sql("INSERT INTO vendedores(id,nombre,excluir_informes) VALUES (78,'ARM – Captación Digital',1)");
+  await assert.rejects(review(third.selection),{code:'ACCOUNT'});
+  await sql("UPDATE vendedores SET nombre='Otro de ensayo' WHERE id=78");
+  assert.deepEqual(await state(),after);
+  console.log('PASS · Con 0 o 1 se conserva el ARM. Reserva desactivada y nombre duplicado bloqueados sin avisos ni pedidos nuevos.');
   await sql("UPDATE articulos SET precio_venta=0.80 WHERE codigo_interno='TEST0001'");
   await assert.rejects(confirm(third.ticket),{code:'CHANGED'});
   await sql("UPDATE articulos SET precio_venta=0.75 WHERE codigo_interno='TEST0001'");

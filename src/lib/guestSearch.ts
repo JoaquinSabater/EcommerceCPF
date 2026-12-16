@@ -16,7 +16,8 @@ export function parseSearch(input:unknown):PageRequest|null {
   const allowed=['q','tipo','marca','modelo','familia','cursor','seleccion'];
   if(designsEnabled())allowed.push('diseno');
   if(browseEnabled()&&v.explorar===true){
-    allowed.push('explorar','filtroMarca','filtroModelo','abrir');
+    allowed.push('explorar','filtroMarca','filtroModelo','abrir','filtroDiseno');
+    if(v.filtroDiseno!==undefined&&(typeof v.filtroDiseno!=='string'||!/^[a-f0-9]{32}$/.test(v.filtroDiseno)))return null;
     for(const field of [v.filtroMarca,v.filtroModelo]){
       if(field!==undefined&&(typeof field!=='string'||!field.trim()||field.length>255||/[\u0000-\u001f]/.test(field)))return null;
     }
@@ -138,7 +139,7 @@ export async function searchGuestPage(db:DB,query:PageRequest,priced:boolean){
     if(query.abrir)limit=120;
     // Incluir también la secuencia de SKU. Cambiar el ranking o la disponibilidad
     // entre páginas fuerza una nueva lectura en lugar de mezclar dos resultados.
-    filters.push('164',query.filtroMarca,query.filtroModelo,query.abrir,browse.through,hash(productos.map(p=>p.sku)));
+    filters.push('167',query.filtroMarca,query.filtroModelo,query.filtroDiseno,query.abrir,browse.through,hash(productos.map(p=>p.sku)));
   }
   const mark=hash(filters);
   if(prior&&prior!==mark)throw new StalePage();

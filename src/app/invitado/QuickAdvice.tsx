@@ -1,6 +1,7 @@
 'use client';
 import {Check,ChevronDown,Plus,TrendingUp} from 'lucide-react';
 import {useEffect,useState} from 'react';
+import type {BrowseInfo} from '@/lib/guestBrowse';
 import type {GuestQuick} from '@/lib/guestQuick';
 import type {GuestProduct} from '@/lib/guestCatalog';
 import {PackPrice,Price} from './GuestMoney';
@@ -29,14 +30,14 @@ function useDeadline(until:number|undefined){
 }
 
 type Props={
-  data:GuestQuick;
+  data:GuestQuick;featured?:BrowseInfo;
   catalog:Map<string,GuestProduct>;
   lines:{sku:string;cantidad:number}[];
   disabled:boolean;
   specific:boolean;
   add:(product:GuestProduct)=>void;
 };
-export function QuickAdvice({data,catalog,lines,disabled,add,specific}:Props){
+export function QuickAdvice({data,catalog,lines,disabled,add,specific,featured}:Props){
   const selected=new Set(lines.map(l=>l.sku));
   const available=(items:GuestProduct[])=>items.flatMap(p=>{
     const current=catalog.get(p.sku);
@@ -47,10 +48,12 @@ export function QuickAdvice({data,catalog,lines,disabled,add,specific}:Props){
   })).filter(a=>a.options.length);
   // El fin de la ventana fue ayer en Buenos Aires. Al siguiente cambio de día
   // dejamos de afirmar que son los últimos catorce días.
-  const until=Date.parse(data.through+'T00:00:00-03:00')+2*86400000;
+  const until=Date.parse((featured??data).through+'T00:00:00-03:00')+2*86400000;
   useDeadline(until);
   const general=!specific&&!alternatives.length;
-  const top=general&&Date.now()<until?available(data.top):[];
+  const candidates=featured?featured.best??[]:general?data.top:[];
+  const top=!alternatives.length&&Date.now()<until?available(candidates):[];
+  const period=featured??data;
   const offered=new Set(top.map(model));
   for(const sku of selected){
     const current=catalog.get(sku);
@@ -74,7 +77,7 @@ export function QuickAdvice({data,catalog,lines,disabled,add,specific}:Props){
   }
   return <details className={styles.advice} data-quick-advice="" key={alternatives.map(a=>a.sku).join(',')} open={alternatives.length>0}>
     <summary><TrendingUp size={19} aria-hidden/>
-      {alternatives.length?'Hay alternativas para artículos sin stock':'Sugerencias de compra'}
+      {alternatives.length?'Hay alternativas para artículos sin stock':featured&&top.length?'Más vendidos · 14 días':'Sugerencias de compra'}
       <ChevronDown size={17} aria-hidden/></summary>
     {alternatives.map(a=><section data-quick-section="alternatives" key={a.sku}>
       <h3>Alternativas para {a.sku}</h3>
@@ -82,9 +85,9 @@ export function QuickAdvice({data,catalog,lines,disabled,add,specific}:Props){
       <ul>{a.options.map(product)}</ul>
     </section>)}
     {top.length>0&&<section data-quick-section="top">
-      <h3>Más vendidos · {data.family}</h3>
-      <p>Últimos 14 días completos{data.from&&data.through?' · '+day(data.from)+' al '+day(data.through):''}. Por unidades y facturación.</p>
-      {data.partial&&<p>La disponibilidad pudo variar durante el período.</p>}
+      <h3>{featured?'Más vendidos en estos resultados':'Más vendidos · '+data.family}</h3>
+      <p>Últimos 14 días completos{period.from&&period.through?' · '+day(period.from)+' al '+day(period.through):''}. Primero hasta tres por unidades, luego hasta dos más por facturación.</p>
+      {period.partial&&<p>La disponibilidad pudo variar durante el período.</p>}
       <ol>{top.map(product)}</ol>
     </section>}
     {more.length>0&&<section data-quick-section="more">

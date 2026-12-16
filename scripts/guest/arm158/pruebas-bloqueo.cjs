@@ -124,6 +124,17 @@ module.exports=async(pool,load)=>{
   await sql('UPDATE arm_validadores SET activo=0 WHERE usuario_id=20');
   await blocked(enable,[id]);
   await sql('UPDATE arm_validadores SET activo=1 WHERE usuario_id=20');
+  // Aun con ambas firmas, la base debe rechazar una identidad alterada sin
+  // depender de que el comprador vuelva a pasar por la tienda.
+  for(const cambio of [
+    "UPDATE vendedores SET nombre='ARM - Captación Digital' WHERE id=901",
+    "INSERT INTO vendedores(id,nombre) VALUES(902,'ARM – Captación Digital')",
+    'UPDATE carrito_invitado_tecnico SET activo=0 WHERE id=1'
+  ])await assert.rejects(transaction(pool,async cx=>{
+    await cx.execute(cambio);
+    await cx.execute(enable,[id]);
+  }),{code:'ER_SIGNAL_EXCEPTION'});
+  assert.equal((await one('SELECT habilitado FROM clientes WHERE id=?',[id])).habilitado,0);
   await sql(enable,[id]);
   await sql("UPDATE articulos SET precio_venta=2 WHERE codigo_interno='TEST0003'");
   await refused('TEST0003',910,id,1);
@@ -177,6 +188,18 @@ module.exports=async(pool,load)=>{
   assert.deepEqual(await destinations(),[910,912]);
   await sql('INSERT INTO arm_referencias_erp VALUES (912,?,?,?)',[prospecto_id,id,p]);
   await sinPase();
+  // Inicialmente 0. Repetir la revisión de ambas firmas con el valor histórico
+  // 1 y comprobar los dos documentos, siempre sin beneficiario de comisión.
+  const revertir=new Error('Deshacer cambio de muestra');
+  await assert.rejects(transaction(pool,async cx=>{
+    await cx.execute('UPDATE vendedores SET excluir_informes=1 WHERE id=901');
+    await cx.execute('CALL arm158_control(?,?,901)',[p,id]);
+    const [rows]=await cx.execute('SELECT definitivo_id,vendedor_comisionable_id FROM arm_atribucion_primera WHERE pedido_id=? ORDER BY definitivo_id',[p]);
+    assert.deepEqual(rows,[910,912].map(definitivo_id=>({definitivo_id,vendedor_comisionable_id:null})));
+    throw revertir;
+  }),e=>e===revertir);
+  assert.equal((await one('SELECT excluir_informes FROM vendedores WHERE id=901')).excluir_informes,0);
+  console.log('PASS · Las dos firmas siguen exigiendo ARM activo, exacto y único. Ambos documentos quedan sin comisión automática con informes 0 y 1.');
   await blocked(link,[912,p,'TEST0003']);
   await progress('processed',2);
   await sql("UPDATE ensayo_stock SET fisico=502 WHERE sku='TEST0003'");

@@ -3,7 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {ArrowLeft,ArrowRight,Check,ClipboardList,MapPin,PencilLine,Store,Truck} from 'lucide-react';
 import {guestInvalidFields,guestLimits,normalizeGuestProfile,type GuestProfile} from '@/lib/guestRegistration';
-import type {Progress} from './pendingRequest';
+import {bridgeConfirmRejected,expectedStock,type Progress} from './pendingRequest';
 import {useGuestCatalogs} from './useGuestCatalogs';
 import {Price,RateNotice} from './GuestMoney';
 import StockReview,{type StockPlan} from './StockReview';
@@ -11,6 +11,7 @@ import css from './guestCheckout.module.css';
 import {ExistingCustomer} from './GuestAccount';
 
 type Props={
+  bridge?:boolean;
   basket:{sku:string;cantidad:number}[];
   request:(body:Record<string,unknown>)=>Promise<unknown>;
   onClose:()=>void;
@@ -43,6 +44,12 @@ const correct:Record<Field,string>={
   nombre:'Ingresá tu nombre.',apellido:'Ingresá tu apellido.',condicion_iva_id:'Elegí tu condición frente al IVA.',
   provincia_id:'Elegí una provincia.',zip:'Usá 4 dígitos o el código postal argentino de 8 caracteres.'
 };
+const bridgeMessages:Record<string,string>={
+  ACCESS:'No pudimos verificar tu sesión. Consultanos por WhatsApp antes de continuar.',
+  STOCK:'Cambió la disponibilidad. Revisá las cantidades antes de volver a confirmar.',
+  LIST:'La lista de precios requiere verificación. Volvé al carrito para actualizarla.',
+  TEMPORARY:'No se pudo comprobar la disponibilidad del servicio. Volvé a intentar la revisión más tarde.'
+};
 const messages:Record<string,ReactNode>={
   INVALID:'No pudimos verificar los datos. Revisá la ficha y los artículos del carrito.',
   MINIMUM:<>El mínimo para la primera compra es de <Price cents={20000} inline short/> en mercadería. Volvé al carrito para completar el pedido.</>,
@@ -74,7 +81,7 @@ function isReview(value:unknown):value is Review{
   return sum===r.totalCents;
 }
 
-export default function GuestCheckout({request,onClose,onDone,basket,onLogin}:Props){
+export default function GuestCheckout({request,onClose,onDone,basket,onLogin,bridge=false}:Props){
   const enabled=process.env.NEXT_PUBLIC_GUEST_STOCK_V162==='1';
   const [plan,setPlan]=useState<StockPlan|null>(null);
   const [checking,setChecking]=useState(enabled);
@@ -123,7 +130,8 @@ export default function GuestCheckout({request,onClose,onDone,basket,onLogin}:Pr
     if(lock.current||!plan)return;
     lock.current=true;setBusy(true);
     try{
-      await request({action:'stockApply',proof:plan.proof,expires:plan.expires,quantities,extra});
+      const check=bridge?{expected:expectedStock(basket,plan,quantities,extra)}:{};
+      await request({action:'stockApply',proof:plan.proof,expires:plan.expires,quantities,extra,...check});
       if(alive.current){setPlan(null);edit('Ajustes guardados. Revisá los artículos y el importe antes de confirmar.')}
     }catch(e){
       if(!alive.current)return;
@@ -231,6 +239,12 @@ export default function GuestCheckout({request,onClose,onDone,basket,onLogin}:Pr
         hold(false);edit('No encontramos un pedido registrado. Revisá la selección antes de volver a confirmar.');return;
       }
       if(action!=='guestReview'||!data||!isReview(result))throw Error();
+      if(bridge){
+        const selected=new Map(basket.map(item=>[item.sku,item.cantidad]));
+        if(selected.size!==result.lines.length||result.lines.some(line=>selected.get(line.sku)!==line.cantidad)){
+          edit('La revisión no coincide con tu selección. Volvé al carrito y comprobá las cantidades.');return;
+        }
+      }
       if(result.expires<=Date.now()){edit(messages.EXPIRED);return}
       if(result.ivaLabel!==iva.find(i=>i.id===data.condicion_iva_id)?.descripcion){
         edit('Cambió la condición de IVA. Recargá la página y revisá tus datos antes de continuar.');return;
@@ -239,6 +253,15 @@ export default function GuestCheckout({request,onClose,onDone,basket,onLogin}:Pr
     }catch(e){
       if(!alive.current)return;
       const code=(e as {code?:string}|null)?.code;
+      if(bridge&&(action==='guestStatus'||code==='REVIEW'||code==='USED'||
+        (action==='guestConfirm'&&!bridgeConfirmRejected(code)))){
+        hold(true);
+        edit(action==='guestStatus'
+          ?'No pudimos confirmar si tu pedido quedó registrado. Consultanos por WhatsApp antes de hacer otro pedido.'
+          :'Necesitamos comprobar si el pedido se registró. Verificá el envío para evitar duplicarlo.');
+        return;
+      }
+      if(bridge&&code&&Object.hasOwn(bridgeMessages,code)){edit(bridgeMessages[code]);return}
       if(enabled&&code==='CHANGED'&&action!=='guestStatus'){
         edit();await inspect(request,true);return;
       }

@@ -8,7 +8,7 @@ module.exports=async(pool,sembrarAnterior)=>{
   await require('../mysql/lista.cjs')(pool);
   await pool.query('ALTER TABLE clientes ADD cuit_dni VARCHAR(16), ADD nombre VARCHAR(100), ADD apellido VARCHAR(100), ADD telefono VARCHAR(24), ADD email VARCHAR(160), ADD prospecto_id BIGINT');
   await pool.query('ALTER TABLE vendedores ADD nombre VARCHAR(80), ADD excluir_informes TINYINT DEFAULT 0');
-  await pool.query("INSERT INTO vendedores(id,nombre,excluir_informes) VALUES(901,'ARM – Captación Digital',1)");
+  await pool.query("INSERT INTO vendedores(id,nombre,excluir_informes) VALUES(901,'ARM – Captación Digital',0)");
   const cx=await pool.getConnection();
   try{await require('../arm157/registro.cjs').registrarTecnico(cx,901)}finally{cx.release()}
   for(const name of ['../arm156/oportunidad.sql','../arm157/atribucion.sql','../whatsapp/ensayo.sql']){

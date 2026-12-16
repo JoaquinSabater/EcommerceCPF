@@ -3,13 +3,14 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
 const ts=require('typescript'),{readFileSync}=require('node:fs'),{compileFunction}=require('node:vm');
 function component(name){
-  const filename=require.resolve('../src/app/invitado/'+name+'.tsx');
+  const filename=require.resolve(name==='guestAlphabet'?'../src/lib/guestAlphabet.ts':'../src/app/invitado/'+name+'.tsx');
   const {outputText}=ts.transpileModule(readFileSync(filename,'utf8'),{fileName:filename,
     compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,
       jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}});
   const out={};
   compileFunction(outputText,['exports','require'],{filename})(out,key=>{
     if(['react','react/jsx-runtime','lucide-react'].includes(key))return require(key);
+    if(key==='@/lib/guestAlphabet')return component('guestAlphabet');
     if(key.endsWith('.css')||key==='./QuickList'||key==='./GuestMoney')return {};
     throw Error('Dependencia inesperada '+key);
   });

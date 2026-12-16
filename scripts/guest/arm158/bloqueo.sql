@@ -51,6 +51,7 @@ CREATE SQL SECURITY INVOKER VIEW arm_pendientes AS
 
 -- Decidir, habilitar y vincular un renglón se serializan sobre la misma ficha.
 -- El ERP es el único que procesa la operación. La vista de aprobación es informativa.
+-- 1.6.7 · La configuración de informes del ERP no identifica ni habilita al ARM.
 CREATE PROCEDURE arm158_firmas(IN p_pedido BIGINT, IN p_cliente BIGINT, IN p_vendedor BIGINT,
   OUT total BIGINT)
  SQL SECURITY INVOKER
@@ -62,8 +63,9 @@ BEGIN
   SELECT s.pedido_id,s.total_centavos INTO valido,total FROM arm_solicitudes s
     JOIN pedido_preliminar p ON p.id=s.pedido_id AND p.cliente_id=s.cliente_id AND p.vendedor_id=s.vendedor_id
     JOIN carrito_invitado_tecnico t ON t.id=1 AND t.activo=1 AND t.vendedor_id=s.vendedor_id
-    JOIN vendedores v ON v.id=t.vendedor_id AND v.excluir_informes=1
-      AND BINARY CONVERT(v.nombre USING utf8mb4)=BINARY CONVERT('ARM – Captación Digital' USING utf8mb4)
+    JOIN vendedores v ON v.id=t.vendedor_id
+      AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT('ARM – Captación Digital' USING utf8mb4) AS BINARY)
+      AND NOT EXISTS (SELECT 1 FROM vendedores otro WHERE otro.nombre=v.nombre AND otro.id<>v.id FOR SHARE)
     WHERE s.pedido_id=p_pedido AND s.cliente_id=p_cliente AND s.vendedor_id=p_vendedor FOR UPDATE;
   IF valido=0 OR total IS NULL OR total<20000 THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Solicitud o canal incompatible';
@@ -155,6 +157,10 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Ficha de alta incompleta';
   END IF;
   SELECT COUNT(*) INTO n FROM clientes c
+    JOIN carrito_invitado_tecnico t ON t.id=1 AND t.activo=1 AND t.vendedor_id=c.vendedor_id
+    JOIN vendedores v ON v.id=t.vendedor_id
+      AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT('ARM – Captación Digital' USING utf8mb4) AS BINARY)
+      AND NOT EXISTS (SELECT 1 FROM vendedores otro WHERE otro.nombre=v.nombre AND otro.id<>v.id FOR SHARE)
     JOIN prospectos r ON r.id=c.prospecto_id AND r.convertido=1 AND r.vendedor_id=c.vendedor_id
       AND REGEXP_REPLACE(r.cuit,'[^0-9]','')=c.cuit_dni AND LOWER(TRIM(r.email))=c.email
       AND REGEXP_REPLACE(r.telefono,'[^0-9]','')=c.telefono
@@ -258,8 +264,9 @@ BEGIN
         JOIN arm_pedidos_definitivos f ON f.pedido_id=s.pedido_id AND f.cliente_id=s.cliente_id
         JOIN arm_resumen_detalle r ON r.pedido_id=s.pedido_id AND r.lineas>0 AND r.lineas=r.convertidas
         JOIN carrito_invitado_habilitacion h ON h.cliente_id=s.cliente_id AND h.vendedor_id=s.vendedor_id
-        JOIN vendedores v ON v.id=h.vendedor_id AND v.excluir_informes=1
-          AND BINARY CONVERT(v.nombre USING utf8mb4)=BINARY CONVERT('ARM – Captación Digital' USING utf8mb4)
+        JOIN vendedores v ON v.id=h.vendedor_id
+          AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT('ARM – Captación Digital' USING utf8mb4) AS BINARY)
+          AND NOT EXISTS (SELECT 1 FROM vendedores otro WHERE otro.nombre=v.nombre AND otro.id<>v.id FOR SHARE)
       WHERE s.cliente_id=NEW.cliente_id AND s.vendedor_id=NEW.vendedor_id
         AND h.tecnico=1 AND h.recompra_verificada=1 AND h.condiciones_verificadas=1 AND h.alta_verificada=1
       FOR SHARE) THEN

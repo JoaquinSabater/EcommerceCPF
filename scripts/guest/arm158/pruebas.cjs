@@ -2,6 +2,7 @@
 const assert=require('node:assert/strict');
 const {randomBytes}=require('node:crypto');
 const {verificarAlta}=require('./verificar-ficha.cjs');
+const {verificarTecnico}=require('./validar.cjs');
 const ref=()=>randomBytes(16).toString('hex');
 module.exports=async(pool,load)=>{
   await require('./pruebas-bloqueo.cjs')(pool,load);
@@ -20,11 +21,20 @@ module.exports=async(pool,load)=>{
     return row;
   };
   const inicial=await conteos();
-  await assert.rejects(transaction(pool,async cx=>{
-    await cx.execute('UPDATE vendedores SET excluir_informes=0 WHERE id=901');
-    return pendingCheckout(cx,key,cart,review);
-  }),{code:'ACCOUNT'});
-  console.log('PASS · El vendedor de ensayo que no está excluido de informes bloquea el alta. Configuración revertida al deshacer la transacción.');
+  // Cambios únicamente en la muestra descartable y revertidos en cada caso.
+  for(const cambio of [
+    "UPDATE vendedores SET nombre='ARM – Captacion Digital' WHERE id=901",
+    "INSERT INTO vendedores(id,nombre) VALUES(902,'ARM – Captación Digital')",
+    'UPDATE carrito_invitado_tecnico SET activo=0 WHERE id=1'
+  ]){
+    await assert.rejects(transaction(pool,async cx=>{
+      await cx.execute(cambio);
+      await assert.rejects(verificarTecnico(cx),{code:'ERR_ASSERTION'});
+      return pendingCheckout(cx,key,cart,review);
+    }),{code:'ACCOUNT'});
+  }
+  assert.deepEqual(await conteos(),inicial);
+  console.log('PASS · Reserva inactiva, nombre sin acento y vendedor duplicado bloquean la verificación y el alta.');
   for(const cambio of [
     {nombre:' '},{apellido:''},{provincia_id:'101'},{localidad_id:501.1},{condicion_iva_id:0},{localidad_id:503},
     {condicion_iva_id:9876},{city:'Ciudad de muestra'},{province:'BUENOS AIRES'},{vendedor_id:1},{habilitado:1}
@@ -58,12 +68,20 @@ module.exports=async(pool,load)=>{
   console.log('PASS · Rechazo de campos vacíos y ausentes, IDs no válidos, homónimo de otra provincia, vendedor o estado impuestos y cambios de padrón o de ficha tras la revisión.');
   // Simula una interrupción después de escribir incluso el acuse, antes de confirmar la transacción.
   const corte=new Error('Interrupción de ensayo');
-  await assert.rejects(transaction(pool,async cx=>{
-    const resultado=await pendingCheckout(cx,key,cart,confirm);
-    assert(resultado.orderId>0&&!resultado.recovered);
-    throw corte;
-  }),e=>e===corte);
-  assert.deepEqual(await conteos(),inicial);
+  for(const indicador of [0,1]){
+    await assert.rejects(transaction(pool,async cx=>{
+      await cx.execute('UPDATE vendedores SET excluir_informes=? WHERE id=901',[indicador]);
+      await verificarTecnico(cx);
+      const resultado=await pendingCheckout(cx,key,cart,confirm);
+      assert(resultado.orderId>0&&!resultado.recovered);
+      const [[registro]]=await cx.query('SELECT excluir_informes FROM vendedores WHERE id=901');
+      assert.equal(registro.excluir_informes,indicador);
+      throw corte;
+    }),e=>e===corte);
+    assert.deepEqual(await conteos(),inicial);
+  }
+  assert.equal((await pool.query('SELECT excluir_informes FROM vendedores WHERE id=901'))[0][0].excluir_informes,0);
+  console.log('PASS · La misma revisión admite alta con indicador de informes 0 o 1, sin modificarlo. Ambos ensayos se revierten.');
   assert.equal((await run({action:'guestStatus'})).orderId,null);
   const [a,b,...extra]=await Promise.all(Array.from({length:5},()=>run(confirm)));
   assert.equal(a.orderId,b.orderId);

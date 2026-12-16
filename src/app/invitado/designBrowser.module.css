@@ -27,3 +27,12 @@
  .count{grid-area:2/2;justify-self:start;background:none;color:#496075;padding:0;font-size:12px}
  .toggle>svg{grid-area:1/3/3/4}
 }
+.filters[data-fast=true]{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1.15fr)}
+.filters select:focus-visible,.group .toggle:focus-visible{outline:3px solid #b9440c;outline-offset:2px}
+.sort{display:inline-flex;align-items:center;justify-content:center;border:1px solid #d5dfe9;color:#344f6e;font-weight:700;font-size:12px;line-height:1;border-radius:6px;padding:5px 7px;background:#fff}
+.title small{color:var(--muted);font-size:12px;margin-top:3px;font-weight:500}
+.title strong{margin-top:0}
+@media(max-width:650px){
+ .filters[data-fast=true]{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 10px}
+ .filters[data-fast=true] label:first-child{grid-column:1/-1}
+}

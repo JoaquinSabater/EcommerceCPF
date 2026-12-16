@@ -20,6 +20,38 @@
 }
 .heading>div>span,.meta {display:block;color:var(--muted);font-size:12px}
 .heading h3 {margin:2px 0 0}
+.group .disclosure {margin:0}
+.disclosure button {
+  display:grid;
+  width:100%;
+  grid-template-columns:60px minmax(0,1fr) 20px;
+  grid-template-areas:"photo title arrow" "photo count arrow";
+  align-items:center;
+  text-align:left;
+  gap:4px 10px;
+  padding:10px;
+  border-radius:15px;
+  color:var(--ink);
+}
+.disclosure button:hover {background:#f7faff}
+.disclosure button:focus-visible {outline:2px solid #315475;outline-offset:2px}
+.disclosure button>svg {grid-area:arrow;color:#a83b00}
+.disclosure button[aria-expanded=true]>svg {transform:rotate(180deg)}
+.disclosure .photo {grid-area:photo}
+.title {grid-area:title;overflow-wrap:anywhere}
+.title strong {display:block;font-size:15px;line-height:1.25}
+.title small {display:block;margin-top:3px;color:var(--muted);font-size:12px;font-weight:500}
+.count {grid-area:count;font-weight:500;font-size:12px;color:#344f6e;white-space:nowrap}
+@container (min-width:520px) {
+  .disclosure button {
+    grid-template-columns:60px minmax(0,1fr) max-content 20px;
+    grid-template-areas:"photo title count arrow";
+    gap:12px;
+    padding:12px 16px;
+  }
+  .title strong {font-size:17px}
+  .count {font-size:13px;background:#eef3f8;border-radius:16px;padding:5px 10px}
+}
 .photo {
   display:grid;
   place-items:center;

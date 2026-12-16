@@ -24,13 +24,13 @@ type Result={
 const empty:Result={load:'loading',revision:'',rows:[],all:[],groups:[],options:[],more:null,updated:false,key:'',family:'',designs:[]};
 
 export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|null,
-  q:string, familia:string, tipo:string, retry:number,diseno='',explore=false,brand='',model='',expanded=''){
+  q:string, familia:string, tipo:string, retry:number,diseno='',explore=false,brand='',model='',expanded='',focused=''){
   const [result,set]=useState<Result>(empty);
   const [request,begin]=useState<{key:string;cursor:string}|null>(null);
   const selection=useRef<string[]>([]);
   useEffect(()=>{selection.current=cart?.items.map(l=>l.sku)??[]},[cart]);
   const ready=!!cart;
-  const key=JSON.stringify([q,familia,tipo,retry,diseno,explore,brand,model,expanded]);
+  const key=JSON.stringify([q,familia,tipo,retry,diseno,explore,brand,model,expanded,focused]);
   const cursor=request?.key===key?request.cursor:null;
   useEffect(()=>{
     if(!enabled||!ready)return;
@@ -42,7 +42,7 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
       const r=await fetch('/api/invitado/productos',{
         method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({q,familia,tipo,diseno:diseno||undefined,cursor:pointer??undefined,seleccion:requested,
-          ...(explore?{explorar:true,filtroMarca:brand||undefined,filtroModelo:model||undefined,abrir:expanded||undefined}:{})}),
+          ...(explore?{explorar:true,filtroMarca:brand||undefined,filtroModelo:model||undefined,abrir:expanded||undefined,filtroDiseno:focused||undefined}:{})}),
         signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(20000)])
       });
       if(!current())return;
@@ -53,6 +53,9 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
       }
       if(!r.ok)throw Error();
       const page:Page=await r.json();
+      // Evitar presentar la primera página como catálogo si falta el índice.
+      if(explore&&(!page.browse||!Array.isArray(page.browse.designs)||
+        page.browse.designs.reduce((n,d)=>n+d.count,0)!==page.browse.total))throw Error();
       const visible=page.products.map(({detail,...p})=>{
         if(detail===undefined)return p;
         const sheet=page.details?.[detail];
@@ -73,6 +76,7 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
         for(const p of page.picks)if(!all.has(p.sku))all.set(p.sku,p);
         // Las sugerencias pueden estar fuera de la página. Nunca reemplazan
         // el precio o el detalle de un artículo ya cotejado para el carrito.
+        for(const p of page.browse?.best??[])if(!all.has(p.sku)&&!rechecked.has(p.sku))all.set(p.sku,p);
         const quick=page.quick;
         if(quick){
           const suggested=[...quick.top,...quick.more,...quick.alternatives.flatMap(a=>a.options)];
@@ -87,7 +91,7 @@ export function useGuestResults(enabled:boolean, cart:{items:{sku:string}[]}|nul
       if(current())set(prev=>({...prev,load:'failed',more:null}));
     }),q&&!cursor&&!expanded&&!brand&&!model?180:0);
     return ()=>{ctrl.abort();clearTimeout(timer)};
-  },[enabled,ready,q,familia,tipo,key,cursor,diseno,explore,brand,model,expanded]);
+  },[enabled,ready,q,familia,tipo,key,cursor,diseno,explore,brand,model,expanded,focused]);
   // El cursor de una búsqueda anterior no vale al volver al mismo texto.
   useEffect(()=>{begin(prev=>prev?.key===key?prev:null)},[key]);
   function next(){

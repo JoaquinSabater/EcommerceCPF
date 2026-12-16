@@ -2,6 +2,7 @@
 // Carrito 1.5.10. Usa el vínculo nativo por renglón de la copia del ERP.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {local}=require('../erp/instalar.cjs');
+const {verificarTecnico,instalarBloqueo}=require('./validar.cjs');
 async function verificar(cx,automatico=false){
   const [[s]]=await cx.query('SELECT DATABASE() db, @@global.skip_networking localOnly, @@global.event_scheduler eventos, VERSION() motor');
   assert((s.db==='cpf_carrito_ensayo'||(automatico&&/^(prueba|tienda)_[a-f0-9]{16}$/.test(s.db)))&&
@@ -13,7 +14,8 @@ async function verificar(cx,automatico=false){
   for(const [table,names] of Object.entries({clientes:'id prospecto_id habilitado razon_social nombre apellido contacto cuit_dni telefono email vendedor_id domicilio localidad_id condicion_iva_id',
     provincia:'id nombre',localidad:'id nombre provincia_id codigopostal',condiciones_iva:'id descripcion',
     prospectos:'id nombre apellido razon_social cuit telefono email provincia_id vendedor_id convertido',
-    vendedores:'id nombre excluir_informes',pedidos:'id cliente_id vendedor_id',pedido_preliminar:'id cliente_id prospecto_id vendedor_id estado estado_preliminar categoria_principal_id',
+    vendedores:'id nombre',carrito_invitado_tecnico:'id vendedor_id activo',
+    pedidos:'id cliente_id vendedor_id',pedido_preliminar:'id cliente_id prospecto_id vendedor_id estado estado_preliminar categoria_principal_id',
     pedido_preliminar_detalle:'id pedido_preliminar_id pedido_id estado_detalle articulo_codigo_interno cantidad_solicitada precio_unitario',
     arm_oportunidades:'canal prospecto_id',arm_cierres:'canal por_detalle',arm_atribucion_primera:'pedido_id',carrito_wa_borradores:'serie',
     arm_pedidos_definitivos:'pedido_id definitivo_id',arm_resumen_detalle:'lineas convertidas documentos',
@@ -32,8 +34,7 @@ async function verificar(cx,automatico=false){
   const [unique]=await cx.query("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='pedido_preliminar_detalle' AND NON_UNIQUE=0 GROUP BY INDEX_NAME HAVING COUNT(*)=1 AND MAX(COLUMN_NAME)='pedido_id'");
   assert.equal(unique.length,0,'Un pedido definitivo debe admitir varios renglones');
   for(const t of ['arm_oportunidades','arm_cierres'])assert(has(t,'canal').tipo.includes("'web'"),'Preparar las vistas y tablas de esta versión en una copia nueva');
-  const [[seller]]=await cx.query('SELECT COUNT(*) n FROM carrito_invitado_tecnico t JOIN vendedores v ON t.vendedor_id=v.id WHERE t.activo=1 AND v.excluir_informes=1');
-  assert.equal(Number(seller.n),1,'Revisar vendedor técnico activo y su exclusión de informes individuales antes de ensayar');
+  await verificarTecnico(cx);
 }
 async function instalar(cx,automatico=false,sembrarAnterior){
   await verificar(cx,automatico);
@@ -42,7 +43,7 @@ async function instalar(cx,automatico=false,sembrarAnterior){
     await cx.query(q);
   }
   if(sembrarAnterior)assert(automatico,'La muestra histórica sólo se carga en el banco efímero');
-  await require('./validar.cjs').instalarBloqueo(cx,sembrarAnterior);
+  await instalarBloqueo(cx,sembrarAnterior);
   await cx.query('SELECT pedido_id,estado FROM arm_pendientes LIMIT 0');
 }
 // El generador de datos ficticios también debe aportar un esquema compatible.

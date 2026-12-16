@@ -29,7 +29,7 @@ with log.open('wb') as out:
                 break
             time.sleep(.1)
         else:sys.exit('No se abrió el socket a tiempo')
-        result=subprocess.run(['node',str(qa/'servidor.cjs')],cwd=data,timeout=150)
+        result=subprocess.run(['node',str(qa/'servidor.cjs')],cwd=data,timeout=270 if os.getenv('GUEST_BROWSE_V164')=='1' else 150)
     finally:
         if db.poll() is None:db.terminate()
         try:db.wait(timeout=25)

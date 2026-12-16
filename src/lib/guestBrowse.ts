@@ -3,11 +3,13 @@
 import type {Pool} from 'mysql2/promise';
 import type {GuestProduct} from './guestCatalog';
 import {modelOptions} from './catalogSearch';
-import {rankAvailable,rankByDesign} from './guestRanking164';
+import {rankAvailable} from './guestRanking164';
+import {compareVariant} from './guestAlphabet';
 
-export type BrowseQuery={explorar?:true; filtroMarca?:string; filtroModelo?:string; abrir?:string};
+export type BrowseQuery={explorar?:true; filtroMarca?:string; filtroModelo?:string; filtroDiseno?:string; abrir?:string};
 export type BrowseInfo={
-  total:number; brands:string[]; models:string[];
+  total:number; brands:string[]; models:string[]; best:GuestProduct[];
+  designOptions?:{key:string;title:string;category:string}[];
   designs:{key:string;title:string;category:string;image:string|null;count:number}[];
   ranked:boolean; from:string; through:string; caution:boolean; partial:boolean;
 };
@@ -24,9 +26,12 @@ export async function browseAvailable(
   const choices=new Map<string,string[]>();
   for(const p of selectedBrand)if(!choices.has(p.model))choices.set(p.model,modelOptions(p.model));
   const models=labels([...choices.values()].flat());
-  const matches=query.filtroModelo?
+  const candidates=query.filtroModelo?
     selectedBrand.filter(p=>choices.get(p.model)!.includes(query.filtroModelo!)):selectedBrand;
-  const {ordered,...period}=await (query.abrir?rankByDesign:rankAvailable)(db,matches);
+  // Las opciones siguen accesibles aunque se elija un diseño. Los destacados
+  // y el total respetan el filtro antes de calcular el orden de venta.
+  const matches=query.filtroDiseno?candidates.filter(p=>p.designKey===query.filtroDiseno):candidates;
+  const {ordered,...period}=await rankAvailable(db,matches);
   const groups=new Map<string,BrowseInfo['designs'][number]>();
   for(const p of ordered){
     const key=p.designKey;
@@ -39,8 +44,17 @@ export async function browseAvailable(
     }else groups.set(key,{key,title:p.title,category:p.category,image:p.image,count:1});
   }
   const browse:BrowseInfo={brands,models,designs:[...groups.values()],total:ordered.length,...period};
+  if(query.filtroDiseno){
+    const options=new Map<string,{key:string;title:string;category:string}>();
+    for(const p of candidates)if(p.designKey&&!options.has(p.designKey))
+      options.set(p.designKey,{key:p.designKey,title:p.title,category:p.category});
+    browse.designOptions=[...options.values()];
+  }
   // Un cambio de stock puede hacer desaparecer el grupo abierto. En ese caso
   // se muestra el listado actualizado y nunca se vuelca otra variante bajo su título.
   const expanded=query.abrir&&groups.has(query.abrir)&&ordered.length>24;
-  return {browse, result:expanded?ordered.filter(p=>p.designKey===query.abrir):ordered};
+  // Ordenar todo el diseño antes del corte de página evita que A2 quede
+  // después de A10 si las dos variantes pertenecen a tandas distintas.
+  const result=expanded?ordered.filter(p=>p.designKey===query.abrir).sort(compareVariant):ordered;
+  return {browse,result};
 }

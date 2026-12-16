@@ -293,6 +293,8 @@ exports.run=async({pool,origin})=>{
     const whatsapp=require('./cuenta-wa165.cjs');
     await whatsapp(helpers,{customer:37,credentials:second,seller:1,source:null,prospect:504,email:'cuenta37@local.invalid',phone:'1100000331'});
     stage='recompra web del ARM con entrega y conciliación';
+    const reports=async()=>assert.deepEqual(await sql('SELECT excluir_informes FROM vendedores WHERE id=?',[digital.seller]),[{excluir_informes:0}]);
+    await reports();
     const webId=await armScenario.run({...helpers,choose,items,confirmWeb},digital);
     stage='recompra por WhatsApp de la misma cuenta del ARM';
     const waId=await whatsapp(helpers,digital);
@@ -303,6 +305,8 @@ exports.run=async({pool,origin})=>{
       preliminares:before.preliminares+4,
       recompras:before.recompras+4,avisos:before.avisos+8});
     assert.deepEqual(await firstReceipts(),originalReceipts);
+    await reports();
+    trace('1.6.7 · Indicador de informes en cero antes y después de las recompras web y WhatsApp. Cuatro preliminares y ocho avisos.');
     trace('Cuatro pedidos distintos. Dos recompras de la misma cuenta ARM, sin reasignación ni alta o captación duplicada. Acuses de primera compra intactos.');
     assert.deepEqual(violations,[]);
   }catch(e){

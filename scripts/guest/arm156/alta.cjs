@@ -30,7 +30,7 @@ async function registrarAlta(cx,ficha,dictamen){
     if(technical==='1'&&empty==='0'){
       assert(positivo(Number(raw))&&String(Number(raw))===raw,'Identificador técnico inválido');
       vendedor=Number(raw);
-      const [permit]=await cx.execute('SELECT t.vendedor_id FROM carrito_invitado_tecnico t JOIN vendedores v ON v.id=t.vendedor_id WHERE t.id=1 AND t.activo=1 AND v.excluir_informes=1 AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT(\'ARM – Captación Digital\' USING utf8mb4) AS BINARY) AND t.vendedor_id=? FOR SHARE',[vendedor]);
+      const [permit]=await cx.execute('SELECT t.vendedor_id FROM carrito_invitado_tecnico t JOIN vendedores v ON v.id=t.vendedor_id WHERE t.id=1 AND t.activo=1 AND CAST(CONVERT(v.nombre USING utf8mb4) AS BINARY)=CAST(CONVERT(\'ARM – Captación Digital\' USING utf8mb4) AS BINARY) AND t.vendedor_id=? AND NOT EXISTS (SELECT 1 FROM vendedores otro WHERE otro.nombre=v.nombre AND otro.id<>v.id FOR SHARE) FOR SHARE',[vendedor]);
       assert(permit.length===1,'Falta habilitación del vendedor técnico');
     }else assert(technical==='0'&&empty==='1'&&raw===undefined,'Modo de alta ambiguo');
     const [o]=await cx.execute('SELECT solicitada,comercio,titular,cliente_id,pedido_id FROM arm_oportunidades WHERE prospecto_id=? FOR UPDATE',[id]);
