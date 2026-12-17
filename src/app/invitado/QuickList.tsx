@@ -1,21 +1,20 @@
 'use client';
-import {useId,useMemo,useState,type ReactNode} from 'react';
+import {Fragment,useId,useMemo,useState,type ReactNode} from 'react';
 import {Check,ChevronDown,Expand,Package} from 'lucide-react';
-import {commercialName,compareDesign,compareVariant} from '@/lib/guestAlphabet';
+import {commercialName,designsByCategory,compareVariant,type Design} from '@/lib/guestAlphabet';
 import type {GuestProduct} from '@/lib/guestCatalog';
 import {PackPrice,Price} from './GuestMoney';
 import styles from './quickList.module.css';
 
 type Props={
   nested?:boolean;
-  alphabet?:boolean;
   rows:GuestProduct[];
   lines:{sku:string;cantidad:number}[];
   controls:(p:GuestProduct,qty:number)=>ReactNode;
   inspect:(p:GuestProduct,button:HTMLButtonElement)=>void;
 };
 
-function groupByDesign(rows:GuestProduct[],alphabet:boolean){
+function groupByDesign(rows:GuestProduct[]){
   const groups=new Map<string,GuestProduct[]>();
   for(const p of rows){
     // Sin clave de diseño no se deben unir ítems distintos por compartir un título.
@@ -24,16 +23,28 @@ function groupByDesign(rows:GuestProduct[],alphabet:boolean){
     if(group)group.push(p);
     else groups.set(key,[p]);
   }
-  const list=Array.from(groups);
-  // Ordenar las copias de cada diseño, también en el catálogo sin índice.
-  // La vista de fichas sigue usando las filas originales en el orden comercial.
-  for(const [,variants] of list)variants.sort(compareVariant);
-  if(alphabet){
-    list.sort(([a,[x]],[b,[y]])=>compareDesign(
-      {key:a,title:x.title,category:x.category},{key:b,title:y.title,category:y.category}
-    ));
-  }
-  return list;
+  return Array.from(groups,([key,variants])=>{
+    variants.sort(compareVariant);
+    const {title,category,designKey}=variants[0];
+    return {key:designKey||key,title,category,variants};
+  });
+}
+
+// Tanto el índice completo como las listas cortas reciben un elemento por
+// diseño visible. Las variantes de un panel abierto no suman otro encabezado.
+export function QuickSections<T extends Design>({designs,children}:{
+  designs:readonly T[];children:(design:T)=>ReactNode;
+}){
+  const groups=useMemo(()=>designsByCategory(designs),[designs]);
+  return Array.from(groups,([category,list])=>
+    <Fragment key={category}>
+      <h2 className={styles.category} data-quick-category={category} data-design-count={list.length}>
+        <span>{category}</span>
+        <span>{list.length} {list.length===1?'diseño':'diseños'}</span>
+      </h2>
+      {list.map(children)}
+    </Fragment>
+  );
 }
 
 export function DesignPhoto({src}:{src?:string|null}){
@@ -126,26 +137,17 @@ function DesignModels({variants,quantities,controls,inspect}:ModelProps){
   </>;
 }
 
-export default function QuickList({rows,lines,controls,inspect,nested,alphabet}:Props){
-  const sorted=!!alphabet&&!nested;
-  const groups=useMemo(()=>groupByDesign(rows,sorted),[rows,sorted]);
+export default function QuickList({rows,lines,controls,inspect,nested}:Props){
+  const groups=useMemo(()=>groupByDesign(rows),[rows]);
   const quantities=new Map(lines.map(line=>[line.sku,line.cantidad]));
+  const renderDesign=({key,variants}:typeof groups[number])=>{
+    const first=variants[0];
+    const body=<DesignModels variants={variants} quantities={quantities} controls={controls} inspect={inspect}/>;
+    if(nested)return <section key={key} aria-label={first.category+' · '+first.title}>{body}</section>;
+    const photo=variants.find(p=>p.image)?.image;
+    return <ShortDesign key={key} first={first} photo={photo} count={variants.length}>{body}</ShortDesign>;
+  };
   return <div className={styles.list}>
-    {groups.map(([key,variants])=>{
-      const first=variants[0];
-      const photo=variants.find(p=>p.image)?.image;
-      const body=<DesignModels variants={variants} quantities={quantities} controls={controls} inspect={inspect}/>;
-      if(sorted)return <ShortDesign key={key} first={first} photo={photo} count={variants.length}>{body}</ShortDesign>;
-      return <section key={key} className={nested?undefined:styles.group} aria-label={first.category+' · '+first.title}>
-        {!nested&&<div className={styles.heading} data-quick-design={first.designKey||first.sku}>
-          <DesignPhoto key={photo} src={photo}/>
-          <div>
-            <span>{first.category}</span>
-            <h3>{first.title}</h3>
-          </div>
-        </div>}
-        {body}
-      </section>;
-    })}
+    {nested?groups.map(renderDesign):<QuickSections designs={groups}>{renderDesign}</QuickSections>}
   </div>;
 }

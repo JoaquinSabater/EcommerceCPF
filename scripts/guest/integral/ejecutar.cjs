@@ -15,6 +15,9 @@ const pesos=process.argv.includes('--pesos');
 const avisos=process.argv.includes('--avisos');
 const silky=process.argv.includes('--silky');
 const list1612=process.argv.includes('--lista1612');
+const categories1613=process.argv.includes('--subcategorias1613');
+if(categories1613&&(list1612||!rapido||process.argv.includes('--replica1610')))
+  throw Error('Usar --subcategorias1613 con --rapido y sin otros escenarios de lista o réplica');
 if(list1612&&!rapido)throw Error('La prueba de familias completas requiere --rapido');
 const cuenta=process.argv.includes('--cuenta');
 const replica=process.argv.includes('--replica1610');
@@ -101,6 +104,7 @@ try{
     const modules=fs.realpathSync(path.join(source,'node_modules'));
     const paths=[path.join(modules,'.pnpm/node_modules'),modules,process.env.NODE_PATH].filter(Boolean);
     const extra=list1612?{TEST_LIST_1612:'1',SILKY_1612_HTML:process.env.SILKY_1612_HTML,SILKY_1612_CAPTURE:process.env.SILKY_1612_CAPTURE}:{};
+    if(categories1613)Object.assign(extra,{TEST_CATEGORIES_1613:'1',SUBCATEGORIAS_1613_CAPTURE:process.env.SUBCATEGORIAS_1613_CAPTURE});
     const run=spawnSync('python3',[path.join(__dirname,'motor.py'),tmp],{cwd:tmp,env:{...env,...extra,MYSQL_TEST_HOME:path.resolve(process.env.MYSQL_TEST_HOME),CHROME_TEST_PATH:process.env.CHROME_TEST_PATH,NODE_PATH:paths.join(path.delimiter)},stdio:'inherit'});
     process.exitCode=run.status??1;
   }

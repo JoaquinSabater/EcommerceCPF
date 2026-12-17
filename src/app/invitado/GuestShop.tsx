@@ -13,7 +13,7 @@ import QuickList from './QuickList';
 import {BrowseSummary,clearChoice,DesignBrowser,FilterBar} from './DesignBrowser';
 import {QuickAdvice,QuickProgress} from './QuickAdvice';
 import GuestDesigns from './GuestDesigns';
-import {commercialName,compareDesign} from '@/lib/guestAlphabet';
+import {commercialName,compareCategory,compareDesign} from '@/lib/guestAlphabet';
 import {useGuestResults} from './useGuestResults';
 import styles from './guest.module.css';
 
@@ -249,7 +249,8 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
       return tokens.every(t=>text.includes(t));
     });
   },[catalog,subcategory,filter,advanced]);
-  const groups=advanced?result.groups:legacyGroups;
+  const groups=useMemo(()=>fastBrowse?[...result.groups].sort(compareCategory):
+    advanced?result.groups:legacyGroups,[fastBrowse,advanced,result.groups,legacyGroups]);
   const filtered=advanced?result.rows:legacyFiltered;
   const resetFilters=()=>{choose('');search('');setKind('');setDesign('');limit(24);pick(clearChoice)};
   const lines=cart?.items??[];
@@ -469,7 +470,7 @@ export default function GuestShop({demo,smart=false,compare=false}:{demo?:GuestP
       if(fastBrowse)pick({...clearChoice,focused:d,expanded:d});
       else{pick(clearChoice);setDesign(d)}
     }} pending={load!=='loaded'}/>;
-  const variants=fastBrowse&&info&&!refreshing&&<QuickList key={result.key} rows={filtered} lines={lines} nested={grouped} alphabet
+  const variants=fastBrowse&&info&&!refreshing&&<QuickList key={result.key} rows={filtered} lines={lines} nested={grouped}
     controls={(p,n)=><fieldset disabled={frozen||!cart}>{stepper(p,n,true)}</fieldset>}
     inspect={(p,opener)=>{warnDetail('');inspect({sku:p.sku,opener})}}/>;
   const invalidNotice=invalidCodes.length>0&&<div role="alert" className="notice">

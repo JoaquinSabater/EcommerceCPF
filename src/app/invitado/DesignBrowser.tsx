@@ -1,16 +1,17 @@
 'use client';
-import {useId,type ReactNode} from 'react';
+import {useId,useMemo,type ReactNode} from 'react';
 import {ChevronDown,ChevronUp,X} from 'lucide-react';
 import type {BrowseInfo} from '@/lib/guestBrowse';
 import {commercialName,compareDesign} from '@/lib/guestAlphabet';
-import {DesignPhoto} from './QuickList';
+import {DesignPhoto,QuickSections} from './QuickList';
 import styles from './designBrowser.module.css';
 
 type Choice={brand:string;model:string;expanded:string;focused:string};
 export const clearChoice:Choice={brand:'',model:'',expanded:'',focused:''};
 type Props={info:BrowseInfo;choice:Choice;change:(choice:Choice)=>void;waiting:boolean};
 export function FilterBar({info,choice,change,waiting,fast}:Props&{fast:boolean}){
-  const options=fast?[...(info.designOptions??info.designs)].sort(compareDesign):[];
+  const source=info.designOptions??info.designs;
+  const options=useMemo(()=>fast?[...source].sort(compareDesign):[],[fast,source]);
   const {focused}=choice;
   const {brand,model}=choice;
   const field=(name:string,all:string,value:string,options:string[],set:(s:string)=>void)=>
@@ -27,7 +28,7 @@ export function FilterBar({info,choice,change,waiting,fast}:Props&{fast:boolean}
         onChange={e=>change({...choice,focused:e.target.value,expanded:e.target.value})}>
         <option value="">Todos los diseños ({options.length})</option>
         {focused&&!options.some(d=>d.key===focused)&&<option value={focused}>Sin coincidencias</option>}
-        {options.map(d=><option key={d.key} value={d.key}>{commercialName(d.title)}{designRef(d.title)}</option>)}
+        {options.map(d=><option key={d.key} value={d.key}>{d.category} — {commercialName(d.title)}{designRef(d.title)}</option>)}
       </select>
     </label>}
     {field('Marca','Todas',brand,info.brands,v=>change({...clearChoice,brand:v,focused,expanded:focused}))}
@@ -65,7 +66,7 @@ export function DesignBrowser({info,choice,change,waiting,children}:Props&{
     document.getElementById(id)?.scrollIntoView({block:'nearest'});
   };
   return <div className={styles.list} aria-busy={waiting}>
-    {[...info.designs].sort(compareDesign).map(d=>{
+    <QuickSections designs={info.designs}>{d=>{
       const open=choice.expanded===d.key;
       const id=prefix+d.key;
       return <section key={d.key} className={styles.group} data-open={open}>
@@ -83,6 +84,6 @@ export function DesignBrowser({info,choice,change,waiting,children}:Props&{
           </>)}
         </div>
       </section>;
-    })}
+    }}</QuickSections>
   </div>;
 }

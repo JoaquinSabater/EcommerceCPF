@@ -168,6 +168,23 @@ module.exports=async({pool,origin})=>{
         await group('Silky 2.0').evaluate(e=>window.scrollTo(0,scrollY+e.getBoundingClientRect().top-84));
         await capture('pedido');
         trace(width+' px · Búsqueda por nombre y marca. Dos unidades de cada uno de los 99 SKU, 198 unidades, '+money+'.');
+        step='stock simulado con una variante menos';
+        const removed=silky.find(p=>p.brand==='Samsung'&&p.model!=='A20/A30');
+        const rest=silky.filter(p=>p!==removed);
+        await pool.execute('UPDATE ensayo_stock SET fisico=comprometido WHERE sku=?',[removed.sku]);
+        try{
+          await search.fill('Silky 2.0 Samsung');
+          await page.locator('[data-browse-total="36"]').waitFor();
+          await verify(rest.filter(p=>p.brand==='Samsung'));
+          await search.fill('Silky 2.0');
+          await page.locator('[data-browse-total="98"]').waitFor();
+          await verify(rest);
+          assert.equal(await page.locator('h2[data-quick-category][data-design-count="1"]').count(),1);
+          assert.deepEqual(await cart(),selected);
+          trace(width+' px · Stock simulado con un Samsung agotado. 36 Samsung, 98 SKU y un diseño. Selección conservada para revisión.');
+        }finally{
+          await pool.execute('UPDATE ensayo_stock SET fisico=102 WHERE sku=?',[removed.sku]);
+        }
         assert.deepEqual(errors,[]);
       }catch(err){
         console.error('Falló 1.6.12 · '+width+' px · '+step+' · '+await groups.count()+' diseños · '+await rows.count()+' filas');

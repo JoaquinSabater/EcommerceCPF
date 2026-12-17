@@ -1,7 +1,7 @@
-// 1.6.7 · Misma comparación en la lista de diseños y en las páginas de modelos.
+// 1.6.13 · Pedido rápido usa el mismo orden en filtros y resultados.
 import type {GuestProduct} from './guestCatalog';
 
-type Design={title:string;category:string;key:string};
+export type Design={title:string;category:string;key:string};
 const natural=new Intl.Collator('es',{numeric:true,sensitivity:'base'}).compare;
 const designPrefix=/^(?:(?:protector(?:es)?|fundas?)\s+)?dise[ñn]o\s+(?:n(?:ro)?[.º°]*\s*|#\s*)?\d+\s*[-–—:]\s*/i;
 
@@ -12,9 +12,26 @@ export function commercialName(title:string):string{
   return name.replace(designPrefix,'')||name;
 }
 
+// El filtro del ERP distingue etiquetas exactas. Desempatar antes del diseño
+// para que dos subcategorías parecidas nunca se intercalen ni se fusionen.
+export function compareCategory(a:string,b:string):number{
+  return a===b?0:natural(a,b)||a.localeCompare(b,'es')||(a<b?-1:1);
+}
+
 export function compareDesign(a:Design,b:Design):number{
-  return natural(commercialName(a.title),commercialName(b.title))||
-    natural(a.category,b.category)||natural(a.title,b.title)||a.key.localeCompare(b.key,'es');
+  return compareCategory(a.category,b.category)||
+    natural(commercialName(a.title),commercialName(b.title))||
+    natural(a.title,b.title)||a.key.localeCompare(b.key,'es');
+}
+
+export function designsByCategory<T extends Design>(designs:readonly T[]){
+  const groups=new Map<string,T[]>();
+  for(const d of [...designs].sort(compareDesign)){
+    const list=groups.get(d.category);
+    if(list)list.push(d);
+    else groups.set(d.category,[d]);
+  }
+  return groups;
 }
 
 export function compareVariant(a:GuestProduct,b:GuestProduct):number{

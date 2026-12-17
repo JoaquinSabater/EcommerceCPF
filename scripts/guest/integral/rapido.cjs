@@ -243,7 +243,10 @@ async function run({page,origin,pool,capture}){
     await button('Cerrar detalle',gallery).click();
     trace('Dos fotos de diseño para 20 variantes. Se abrió y cerró la foto del diseño y código correctos.');
 
-    await button('Ver productos',scope).click();
+    // Al cambiar de vista se reemplazan las fichas. Leer ambos importes
+    // cuando termine la consulta y la ficha vuelva a aceptar cantidades.
+    await request('',()=>button('Ver productos',scope).click());
+    await card('PROTEC01').locator('fieldset:enabled').waitFor();
     if(pesos)await pesos.price(card('PROTEC01'),200);
     const normal=await compare(false);
     if(pesos){
@@ -267,7 +270,8 @@ async function run({page,origin,pool,capture}){
       await pesos.lines(scope.locator('[data-quick-sku]'),'Pedido rápido');
       await pesos.refresh({page,pool,origin,saved,capture});
     }
-    await button('Ver productos',scope).click();
+    await request('',()=>button('Ver productos',scope).click());
+    await card('PROTEC01').locator('fieldset:enabled').waitFor();
     for(const {sku,cantidad} of expected)assert.equal(await card(sku).locator('input').inputValue(),String(cantidad));
     await button('Pedido rápido',scope).click();
     for(const {sku,cantidad} of expected)assert.equal(await row(sku).locator('input').inputValue(),String(cantidad));

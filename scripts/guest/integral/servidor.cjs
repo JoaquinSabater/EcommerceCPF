@@ -123,6 +123,7 @@ async function run(){
     serve=shop.getRequestHandler();
     assert.equal(process.cwd(),data);
     console.log('PASS · HTTPS local listo. Inicio con verificación de contraseña y cuenta de ensayo.');
+    if(process.env.TEST_CATEGORIES_1613==='1')return await require('./verificar-1613.cjs')({pool,origin});
     if(process.env.TEST_LIST_1612==='1')return await require('./verificar-1612.cjs')({pool,origin});
     if(replica)return await replica.run({pool,tmp,origin});
     if(whatsapp){

@@ -3,10 +3,11 @@
 const assert=require('node:assert/strict'),path=require('node:path'),{chromium}=require('playwright');
 const {seed,foto}=require('./silicona167.cjs');
 const trace=msg=>console.log('PASS · Silicona 1.6.7 · '+msg);
-const names=['Bubble Case','Card Holder','Curvy','Funda Energy Color','Glow Case','Macaron','MagSafe Paris','MagSafe Plus',
-  'Rainbow Slider','Silky 1.8 con frases','Silky 2.0','Silky 2.5 con frases y dibujos','Silky Fantasy','Silky FE',
-  'Silky Line','Silky Sling','Slider Silicon','Soft Cam','Urban Case'];
-const counts=[5,1,6,24,12,11,20,30,1,23,100,10,1,5,18,6,4,3,4];
+// Orden de Pedido rápido desde 1.6.13. Subcategorías diseño, lisos y silicona, luego nombre.
+const names=['Funda Energy Color','Macaron','MagSafe Paris','Bubble Case','Glow Case','MagSafe Plus',
+  'Card Holder','Curvy','Rainbow Slider','Silky 1.8 con frases','Silky 2.0','Silky 2.5 con frases y dibujos',
+  'Silky Fantasy','Silky FE','Silky Line','Silky Sling','Slider Silicon','Soft Cam','Urban Case'];
+const counts=[24,11,20,5,12,30,1,6,1,23,100,10,1,5,18,6,4,3,4];
 const fold=s=>s.toLocaleLowerCase('es').replace(/\s+/g,' ').trim();
 const collate=new Intl.Collator('es',{numeric:true,sensitivity:'base'});
 const byModel=(a,b)=>collate.compare(a.brand,b.brand)||collate.compare(a.model,b.model)||collate.compare(a.sku,b.sku);

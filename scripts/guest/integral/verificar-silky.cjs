@@ -68,7 +68,8 @@ module.exports=async({pool,origin})=>{
     assert.deepEqual(all.products.slice(0,5).map(p=>p.sku),top);
     assert.deepEqual(meta.best.map(p=>p.sku),top);
     const displayName=d=>d.title.replace(/^Protector Diseño [0-9]+ - /,'');
-    const alphabetical=[...meta.designs].sort((a,b)=>collate.compare(displayName(a),displayName(b)));
+    const alphabetical=[...meta.designs].sort((a,b)=>collate.compare(a.category,b.category)||
+      collate.compare(displayName(a),displayName(b)));
     assert.deepEqual(await groups.evaluateAll(nodes=>nodes.map(e=>e.dataset.quickDesign)),alphabetical.map(d=>d.key));
     const selected=p.locator('[data-quick-sku="'+top[0]+'"] input');
     assert.equal(await groups.count(),10);
